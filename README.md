@@ -29,10 +29,22 @@ An automated Indian equity (NSE) research, institutional flow tracker, and paper
 - **Volume Spurts (`>= 2x` Weekly Avg):** Tracks unusual equity volume expansion (`/api/live-analysis-volume-gainers`) and automatically prioritizes those tickers inside the Stage-1 scanner universe.
 - **FII/DII & Market Breadth (`fii_dii_tracker.py`, `market_breadth.py`, `sector_rotation.py`):** Summarizes FII/DII net cash activity, NSE advance/decline breadth, and 20-day Mansfield Relative Strength across 12 NSE sectoral indices, injecting context into the 09:15 IST morning bell on Telegram.
 
-### 2. 57-Strategy Quantitative Scanner & Multi-Agent Evaluation
-- Evaluates **2,677 NSE equities** across **57 registered strategy modules** (`strategies/`), including Minervini VCP, Weinstein Stage 2, Raschke Holy Grail & Turtle Soup, Wealth Star 10 EMA pullback, 52-week high breakouts, and SMC order blocks.
-- Runs a **Multi-Agent Debate & Arbitration Graph** (`tradingagents_graph.py`, `llm.py`): Fundamental, Technical, Sentiment, and News analysts feed Bull vs. Bear rounds before a Chief Judge issues a structured entry, Stop-Loss, Target 1, Target 2, and Indian Finance Act 2024 post-tax net return breakdown (20% STCG + DP/brokerage friction checks).
-- Defaults to deterministic evaluation when no external LLM key is supplied (`LLM_PROVIDER=deterministic`) and seamlessly upgrades to Claude or OpenAI when configured.
+### 2. Multi-Agent Debate & Arbitration Pipeline (`agents/`, `tradingagents_graph.py`, `llm.py`)
+Before any alert is sent, every shortlisted stock goes through a structured role-separated pipeline so a single bullish indicator cannot push a bad trade:
+
+| Agent / Stage | Module | Role & What It Does |
+| :--- | :--- | :--- |
+| **Scout / Universe Screener** | `data_sources.py`, `nse_market_feed.py` | Scans **2,677 NSE equities** plus live/previous-day `>= ₹10 Cr` block/bulk deals and `>= 2x` volume spurts into candidate bundles. |
+| **Analyst Team (4 Specialists)** | `tradingagents_graph.py`, `llm.py` | **Fundamental** (valuation, ROCE, broker targets), **Technical** (trend, 8/20/50/200 MA, RVOL, 52W range), **Sentiment** (SEBI insider filings, retail vs. smart money), and **News** (macro catalysts & sector tailwinds). |
+| **Bull Agent** | `agents/specialists.py`, `tradingagents_graph.py` | Scores upside momentum, volume expansion, breakout strength, and positive catalysts across multi-round debate. |
+| **Bear Agent** | `agents/specialists.py`, `tradingagents_graph.py` | Argues the counter-case: overhead resistance, weak participation, breakdown risk, and negative news headwinds. |
+| **Chief Judge / Fund Manager** | `agents/judge.py`, `llm.py`, `tradingagents_graph.py` | Arbitrates Bull vs. Bear net score, runs **anti-hallucination grounding verification** (`verify_grounding` rejects untraced numbers), checks Bayesian FTS5 memory edge, and computes Entry, SL, T1/T2, and post-tax net return. |
+| **Trader Agent** | `tradingagents_graph.py`, `risk/sizing.py` | Sizes the position and validates risk/reward (`>= 2:1`) and Indian Finance Act 2024 statutory costs (20% STCG + DP/brokerage friction). |
+| **Tri-Profile Risk Team & Risk Officer** | `risk/officer.py`, `risk_engine.py`, `tradingagents_graph.py` | Conservative, Neutral, and Aggressive risk evaluators paired with an **Independent Risk Officer holding unilateral veto power** over earnings blackouts, circuit bands, sector concentration caps, and high cost-friction trades. |
+| **Messenger Agent** | `app.py`, `telegram_alerts.py` | Delivers high-conviction (`>= 8/10`) BUY/exit alerts to Telegram with anti-noise cooldowns and handles `/deals`, `/gainers`, and `report <SYMBOL>`. |
+
+- **57 Quantitative Strategy Plugins (`strategies/`):** Runs alongside the debate pipeline, covering Minervini VCP, Weinstein Stage 2, Raschke Holy Grail & Turtle Soup, Wealth Star 10 EMA pullback, 52-week high breakouts, and SMC order blocks.
+- **LLM + Deterministic Fallback (`llm.py`):** Supports Claude (`ANTHROPIC_API_KEY` / Claude CLI) and OpenAI (`OPENAI_API_KEY`), with a fast rule-based deterministic fallback (`LLM_PROVIDER=deterministic`) so scheduled scans never stall or incur runaway token costs.
 
 ### 3. Human-in-the-Loop Guardrails & Paper-Trade Ledger
 - **Read-Only Broker Access (`angel_data_client.py`):** Authenticates with Angel One SmartAPI (auto-TOTP) purely for live OHLC quotes; order placement/modification/cancellation calls are blocked at client level so no unattended code can move real money.
