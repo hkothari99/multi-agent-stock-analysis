@@ -1,0 +1,215 @@
+# ==============================================================================
+# 🏛️ HARDIK MULTI-AGENT QUANTITATIVE TRADING TERMINAL — SYSTEM EVOLUTION DIFF
+# Complete Step-by-Step Architectural & Strategic Patch History (Day 0 to Pro 4.2)
+# ==============================================================================
+
+diff --git a/strategies/base.py b/strategies/base.py
+new file mode 100644
+--- /dev/null
++++ b/strategies/base.py
+@@ -0,0 +1,48 @@
++"""
++Base Quantitative Strategy Interface
++Enforces modular plugin contract across all institutional trading strategies.
++"""
++from abc import ABC, abstractmethod
++from typing import Dict, Any, Optional
++
++class BaseStrategy(ABC):
++    def __init__(self, name: str, horizon: str, description: str):
++        self.name = name
++        self.horizon = horizon  # "intraday", "swing", "long_term"
++        self.description = description
++
++    @abstractmethod
++    def evaluate(self, bundle: Dict[str, Any]) -> Dict[str, Any]:
++        """
++        Evaluates evidence bundle against mathematical rules.
++        Returns:
++            triggered: bool
++            confidence: int (1-10)
++            signal: "BUY" | "WATCH" | "AVOID"
++            entry_price: float
++            stop_loss: float
++            target_1: float
++            target_2: float
++            risk_reward: float
++            rationale: str
++        """
++        pass
+
+diff --git a/strategies/quality_compounder.py b/strategies/quality_compounder.py
+new file mode 100644
+--- /dev/null
++++ b/strategies/quality_compounder.py
+@@ -0,0 +1,65 @@
++"""
++Quality Compounder Pullback (Long-Term GARP) Strategy
++Blends Warren Buffett / Peter Lynch fundamental compounders with 200 EMA oversold pullbacks.
++"""
++from .base import BaseStrategy
++
++class QualityCompounderStrategy(BaseStrategy):
++    def __init__(self):
++        super().__init__(
++            name="Quality Compounder Pullback",
++            horizon="long_term",
++            description="Long-Term GARP: ROE >= 15%, Rev Growth >= 15%, D/E <= 1.0, 200 EMA Bounce + RSI >= 45"
++        )
++
++    def evaluate(self, bundle: dict) -> dict:
++        fundamentals = bundle.get("fundamentals", {})
++        price_info = bundle.get("price", {})
++        technicals = bundle.get("technicals", {})
++
++        cmp = float(price_info.get("live", 0.0))
++        ema_200 = float(technicals.get("ema_200", cmp * 0.95))
++        rsi = float(technicals.get("rsi_14", 50.0))
++
++        # Fundamental Quality Gate
++        roe = float(fundamentals.get("roe", 0.0))
++        rev_growth = float(fundamentals.get("revenue_growth", 0.0))
++        raw_de = float(fundamentals.get("debt_to_equity", 0.5))
++        # Auto-normalize percentage D/E from Yahoo Finance
++        de_ratio = (raw_de / 100.0) if raw_de > 5.0 else raw_de
++
++        fund_ok = (roe >= 0.15 or roe >= 15.0) and (rev_growth >= 0.15 or rev_growth >= 15.0) and (de_ratio <= 1.0)
++        # Technical Pullback Gate: Price within 6% of rising 200 EMA and RSI recovering > 45
++        tech_ok = (cmp >= ema_200 * 0.98) and (cmp <= ema_200 * 1.06) and (rsi >= 45.0)
++
++        triggered = fund_ok and tech_ok
++        sl = round(ema_200 * 0.97, 2)
++        t1 = round(cmp * 1.25, 2)
++        t2 = round(cmp * 1.50, 2)
++        rr = round((t1 - cmp) / (cmp - sl), 2) if cmp > sl else 2.5
++
++        return {
++            "triggered": triggered,
++            "confidence": 9 if (triggered and roe >= 20.0) else (8 if triggered else 4),
++            "signal": "BUY" if triggered else "WATCH",
++            "entry_price": cmp,
++            "stop_loss": sl,
++            "target_1": t1,
++            "target_2": t2,
++            "risk_reward": rr,
++            "rationale": f"Quality GARP: ROE {roe:.1f}%, RevGrowth {rev_growth:.1f}%, D/E {de_ratio:.2f}x bouncing at 200 EMA."
++        }
+
+diff --git a/angel_data_client.py b/angel_data_client.py
+new file mode 100644
+--- /dev/null
++++ b/angel_data_client.py
+@@ -0,0 +1,85 @@
++"""
++Angel One SmartAPI Zero-Trust Read-Only Market Feed Client
++Provides sub-millisecond batch quotes directly from official NSE feeds with physical trade veto.
++"""
++import os, pyotp, logging
++from typing import List, Dict, Any
++
++class ZeroTrustSecurityViolation(Exception):
++    pass
++
++class AngelOneReadOnlyMarketClient:
++    def __init__(self):
++        self.api_key = os.getenv("ANGEL_API_KEY", "").strip()
++        self.client_code = os.getenv("ANGEL_CLIENT_CODE", "").strip()
++        self.pin = os.getenv("ANGEL_PIN", "").strip()
++        self.totp_key = os.getenv("ANGEL_TOTP_KEY", "").strip()
++        self.smart_api = None
++        self.is_authenticated = False
++
++    def authenticate_session(self) -> dict:
++        from SmartApi import SmartConnect
++        self.smart_api = SmartConnect(api_key=self.api_key)
++        totp = pyotp.TOTP(self.totp_key).now()
++        data = self.smart_api.generateSession(self.client_code, self.pin, totp)
++        if data and data.get("status"):
++            self.is_authenticated = True
++            return {"authenticated": True}
++        return {"authenticated": False, "error": data.get("message")}
++
++    def get_batch_quotes(self, symbols: List[str], exchange: str = "NSE") -> Dict[str, Dict[str, Any]]:
++        """Fetch up to 50 instruments simultaneously in ~400ms."""
++        import scrip_master
++        token_to_syms = {}
++        tokens = []
++        for s in symbols:
++            clean = s.upper().replace(".NS", "").replace(".BO", "").replace("-EQ", "")
++            tok = scrip_master.get_token_for_symbol(clean, exchange)
++            if tok:
++                if tok not in token_to_syms:
++                    token_to_syms[tok] = []
++                    tokens.append(tok)
++                token_to_syms[tok].extend([clean, f"{clean}.NS"])
++
++        results = {}
++        for i in range(0, len(tokens), 40):
++            chunk = tokens[i:i+40]
++            res = self.smart_api.getMarketData(mode="FULL", exchangeTokens={exchange: chunk})
++            for item in res.get("data", {}).get("fetched", []):
++                tok = str(item.get("symbolToken"))
++                q = {
++                    "symbol": item.get("tradingSymbol", "").replace("-EQ", ""),
++                    "ltp": float(item.get("ltp") or 0.0),
++                    "day_change_pct": float(item.get("percentChange") or 0.0),
++                    "volume": int(item.get("tradeVolume") or 0)
++                }
++                for ms in token_to_syms.get(tok, []):
++                    results[ms] = q
++        return results
++
++    # PHYSICAL TRADE VETO (ZERO-TRUST FIREWALL)
++    def place_order(self, *args, **kwargs):
++        raise ZeroTrustSecurityViolation("ORDER EXECUTION IS FORBIDDEN: place_order() physically blocked.")
++    def cancel_order(self, *args, **kwargs):
++        raise ZeroTrustSecurityViolation("ORDER CANCELLATION IS FORBIDDEN: cancel_order() physically blocked.")
+
+diff --git a/app.py b/app.py
+--- a/app.py
++++ b/app.py
+@@ -370,10 +370,16 @@
+-# Background market-hours auto-scanner state
+-auto_scan_active = True
+-auto_scan_interval_minutes = 15
++# Upgraded Real-Time Auto-Scanner with Anti-Spam Gate
++auto_scan_active = True
++AUTO_SCAN_INTERVAL_MINUTES = int(os.getenv("AUTO_SCAN_INTERVAL_MINUTES", "3"))
++auto_scan_interval_minutes = AUTO_SCAN_INTERVAL_MINUTES
++market_bell_notified_date = None
++midday_pulse_notified_date = None
+@@ -470,10 +476,20 @@
+-        global_state["agents"]["scout"]["status"] = "working"
++        global_state["agents"]["scout"]["status"] = "working"
++        # Set specialist agents to active standby so they never appear dead/offline!
++        for k in ["technician", "fundamentalist", "newsdesk", "bull", "bear", "judge", "messenger"]:
++            global_state["agents"][k]["status"] = "standby"
+@@ -700,10 +716,14 @@
+-        # Deliver Daily Summary
+-        summary_msg = format_summary_message(...)
+-        send_telegram_message(summary_msg)
++        # Anti-Spam Noise Gate: Suppress routine empty scan summaries
++        if not is_routine_auto_scan or len(fired_buy_signals) > 0:
++            summary_msg = format_summary_message(...)
++            send_telegram_message(summary_msg)
+
+diff --git a/paper_trading_engine.py b/paper_trading_engine.py
+--- a/paper_trading_engine.py
++++ b/paper_trading_engine.py
+@@ -120,12 +120,24 @@
+-    gross_pnl = (exit_price - entry_price) * quantity
+-    net_pnl = gross_pnl
++    gross_pnl = (exit_price - entry_price) * quantity
++    # Statutory Indian Tax & Brokerage Deductions (Finance Act 2024)
++    dp_fee = 14.75 if horizon in ("swing", "long_term") else 0.0  # Flat CDSL/Dhan DP Fee
++    slippage = (exit_price * quantity) * (0.0015 if horizon in ("swing", "long_term") else 0.0005)
++    taxable = max(0.0, gross_pnl - dp_fee - slippage)
++    
++    if horizon == "intraday":
++        tax = taxable * 0.30  # Section 43(5) Speculative Slab
++    elif horizon == "swing":
++        tax = taxable * 0.20  # Section 111A Short Term Capital Gains
++    else:
++        tax = taxable * 0.125  # Section 112A Long Term Capital Gains
++        
++    net_pnl = round(gross_pnl - dp_fee - slippage - tax, 2)

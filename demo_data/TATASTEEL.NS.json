@@ -1,0 +1,56 @@
+{
+  "symbol": "TATASTEEL.NS",
+  "name": "Tata Steel Limited",
+  "cap_segment": "mid",
+  "sector": "Basic Materials",
+  "price": {
+    "live": 148.2,
+    "day_open": 147.5,
+    "day_high": 149.8,
+    "day_low": 146.0,
+    "prev_close": 147.0,
+    "day_change_pct": 0.82,
+    "volume": 28400000
+  },
+  "range_52w": {
+    "high": 184.6,
+    "low": 114.2,
+    "pct_from_high": -19.72,
+    "position_pct": 48.3
+  },
+  "technicals": {
+    "rvol": 1.05,
+    "price_vs_sma_pct": 0.4,
+    "window_return_pct": -1.2,
+    "swing_high": 156.0,
+    "swing_low": 142.0,
+    "day_range_position_pct": 57.89,
+    "trend": "sideways"
+  },
+  "analyst": {
+    "consensus": "hold",
+    "num_analysts": 28,
+    "buy_pct": 45.0,
+    "hold_pct": 40.0,
+    "sell_pct": 15.0,
+    "target_mean": 155.0,
+    "target_low": 125.0,
+    "target_high": 178.0,
+    "upside_pct": 4.59
+  },
+  "news": {
+    "total": 3,
+    "positive": 1,
+    "negative": 1,
+    "neutral": 1,
+    "recent": [
+      {
+        "title": "Global steel demand outlook remains mixed amid raw material volatility",
+        "publisher": "Mint",
+        "sentiment": "neutral",
+        "link": "https://example.com/tatasteel1"
+      }
+    ]
+  },
+  "data_gaps": []
+}

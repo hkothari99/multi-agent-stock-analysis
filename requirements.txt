@@ -1,0 +1,23 @@
+# Core dependencies (required)
+flask>=3.0.0
+requests>=2.31.0
+yfinance>=0.2.36
+pandas>=2.0.0
+numpy>=1.24.0
+pytz>=2024.1
+pyotp>=2.9.0
+
+# Angel One SmartAPI live tick feed (portable across cloud hosts)
+smartapi-python>=1.5.0
+logzero>=1.7.0
+websocket-client>=1.8.0
+
+# Optional: LLM providers (uncomment whichever you use)
+# anthropic>=0.20.0    # For Anthropic Claude API (set LLM_PROVIDER=anthropic)
+# openai>=1.12.0       # For OpenAI GPT API (set LLM_PROVIDER=openai)
+
+# Optional: EOD automation scheduler (for run_eod_pipeline.py --daemon)
+# schedule>=1.2.0
+
+# Optional: Advanced vector backtesting (for vector_grid_optimizer.py)
+# vectorbt>=0.26.2

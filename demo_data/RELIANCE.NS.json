@@ -1,0 +1,62 @@
+{
+  "symbol": "RELIANCE.NS",
+  "name": "Reliance Industries Limited",
+  "cap_segment": "large",
+  "sector": "Energy",
+  "price": {
+    "live": 1318.5,
+    "day_open": 1295.0,
+    "day_high": 1322.0,
+    "day_low": 1290.0,
+    "prev_close": 1290.0,
+    "day_change_pct": 2.21,
+    "volume": 12450000
+  },
+  "range_52w": {
+    "high": 1611.8,
+    "low": 1150.0,
+    "pct_from_high": -18.2,
+    "position_pct": 82.5
+  },
+  "technicals": {
+    "rvol": 2.45,
+    "price_vs_sma_pct": 3.8,
+    "window_return_pct": 5.4,
+    "swing_high": 1335.0,
+    "swing_low": 1240.0,
+    "day_range_position_pct": 89.06,
+    "trend": "up"
+  },
+  "analyst": {
+    "consensus": "buy",
+    "num_analysts": 34,
+    "buy_pct": 82.0,
+    "hold_pct": 12.0,
+    "sell_pct": 6.0,
+    "target_mean": 1666.0,
+    "target_low": 1320.0,
+    "target_high": 1850.0,
+    "upside_pct": 26.36
+  },
+  "news": {
+    "total": 4,
+    "positive": 3,
+    "negative": 0,
+    "neutral": 1,
+    "recent": [
+      {
+        "title": "Reliance posts best daily gain as retail and Jio expand customer base",
+        "publisher": "Reuters",
+        "sentiment": "positive",
+        "link": "https://example.com/rel1"
+      },
+      {
+        "title": "Brokerages reiterate Buy rating on Reliance with expansion in new energy",
+        "publisher": "Economic Times",
+        "sentiment": "positive",
+        "link": "https://example.com/rel2"
+      }
+    ]
+  },
+  "data_gaps": []
+}

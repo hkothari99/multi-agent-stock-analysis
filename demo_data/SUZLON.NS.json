@@ -1,0 +1,56 @@
+{
+  "symbol": "SUZLON.NS",
+  "name": "Suzlon Energy Limited",
+  "cap_segment": "small",
+  "sector": "Industrials",
+  "price": {
+    "live": 52.4,
+    "day_open": 55.0,
+    "day_high": 55.5,
+    "day_low": 51.8,
+    "prev_close": 55.8,
+    "day_change_pct": -6.09,
+    "volume": 41200000
+  },
+  "range_52w": {
+    "high": 86.0,
+    "low": 42.0,
+    "pct_from_high": -39.07,
+    "position_pct": 23.64
+  },
+  "technicals": {
+    "rvol": 0.72,
+    "price_vs_sma_pct": -8.5,
+    "window_return_pct": -12.3,
+    "swing_high": 68.0,
+    "swing_low": 50.5,
+    "day_range_position_pct": 16.22,
+    "trend": "down"
+  },
+  "analyst": {
+    "consensus": "underperform",
+    "num_analysts": 6,
+    "buy_pct": 20.0,
+    "hold_pct": 30.0,
+    "sell_pct": 50.0,
+    "target_mean": 45.0,
+    "target_low": 35.0,
+    "target_high": 60.0,
+    "upside_pct": -14.12
+  },
+  "news": {
+    "total": 3,
+    "positive": 0,
+    "negative": 2,
+    "neutral": 1,
+    "recent": [
+      {
+        "title": "Suzlon shares tumble over 6% following execution delay concerns",
+        "publisher": "Economic Times",
+        "sentiment": "negative",
+        "link": "https://example.com/suz1"
+      }
+    ]
+  },
+  "data_gaps": []
+}

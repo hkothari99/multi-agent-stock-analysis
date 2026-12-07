@@ -1,0 +1,80 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+.pytest_cache/
+
+# Virtual Environments
+venv/
+env/
+.venv/
+ENV/
+
+# Secrets and Environment Variables
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+
+# Runtime Databases and Temporary WAL files
+audit.db
+signals.db
+memory/*.db
+*.db
+!demo_*.db
+test_*.db
+*_backup.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite-journal
+
+# Archives and Caches
+*.tar.gz
+*.zip
+*_cache.json
+tunnel_url.txt
+
+# Logs, Media, Backtest Dumps, and Scratch
+*.log
+*.tmp
+scratch/
+projects/
+reference_*
+test_voice.mp3
+deployment_manifest.json
+live_monitor_status.json
+backtest_results_*.json
+gap_check_results.json
+tests/*.db
+tests/*_backup.db
+
+# IDE / Editor Files
+.vscode/
+.idea/
+*.sublime-project
+*.sublime-workspace
+.DS_Store
+Thumbs.db
+
+# Test run artifacts
+*TEST_LOSER.md
+*TEST_*.md

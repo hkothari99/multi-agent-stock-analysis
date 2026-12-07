@@ -1,0 +1,17 @@
+{
+  "strategy": "MTF Swing Trading Strategy (ScanX + Dhan)",
+  "total_trades": 168,
+  "win_rate_pct": 26.19,
+  "profit_factor": 0.78,
+  "avg_win_pct": 5.78,
+  "avg_loss_pct": 2.64,
+  "avg_holding_days": 7.8,
+  "cumulative_return_unleveraged_pct": -73.75,
+  "outcomes": {
+    "EMA20_CROSS_EXIT": 105,
+    "SL_HIT": 25,
+    "TARGET_2_HIT": 21,
+    "TIME_EXPIRED_20D": 13,
+    "BE_SL_HIT": 4
+  }
+}

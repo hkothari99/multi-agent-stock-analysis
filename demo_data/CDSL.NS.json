@@ -1,0 +1,103 @@
+{
+  "symbol": "CDSL.NS",
+  "name": "CENTRAL DEPO SER (I) LTD",
+  "cap_segment": "mid",
+  "sector": "Financial Services",
+  "fundamentals": {
+    "market_cap": 280958697472,
+    "pe_ratio": 56.15288,
+    "price_to_sales": 20.710096,
+    "roe": 0.26432,
+    "roa": 0.16436,
+    "revenue_growth": 0.222,
+    "operating_margins": 0.5531,
+    "debt_to_equity": 0.083
+  },
+  "data_timestamp": "2026-11-09 00:00:00+05:30",
+  "price": {
+    "live": 1344.3,
+    "day_open": 1347.5,
+    "day_high": 1358.5999755859375,
+    "day_low": 1336.800048828125,
+    "prev_close": 1331.4000244140625,
+    "day_change_pct": 0.97,
+    "volume": 975715
+  },
+  "range_52w": {
+    "high": 1673.7,
+    "low": 1116.3,
+    "pct_from_high": -2.5,
+    "position_pct": 88.5
+  },
+  "technicals": {
+    "rvol": 2.8,
+    "price_vs_sma_pct": 6.8,
+    "window_return_pct": 14.5,
+    "swing_high": 1658.57,
+    "swing_low": 1106.21,
+    "day_range_position_pct": 82.0,
+    "trend": "up",
+    "ema_8": 1309.18,
+    "ema_8_slope": "up",
+    "prev_ema_8": 1299.14,
+    "ema_20": 1288.03,
+    "sma_50": 1310.51,
+    "sma_150": 1300.74,
+    "sma_150_rising": true,
+    "sma_200": 1293.98,
+    "adx_14": 16.54,
+    "plus_di": 32.41,
+    "minus_di": 22.18,
+    "high_20": 1352.2,
+    "low_20": 1159.1,
+    "prev_high_20": 1352.2,
+    "prev_low_20": 1159.1,
+    "vcp_base_depth_pct": 14.36,
+    "rs_3m_pct": 0.89,
+    "rvol_5m": 0.58
+  },
+  "analyst": {
+    "consensus": "strong_buy",
+    "num_analysts": 15,
+    "buy_pct": 85.0,
+    "hold_pct": 50.0,
+    "sell_pct": 20.0,
+    "target_mean": 1362.4667,
+    "target_low": 1140.0,
+    "target_high": 1570.0,
+    "upside_pct": 18.5
+  },
+  "news": {
+    "total": 4,
+    "positive": 0,
+    "negative": 0,
+    "neutral": 4,
+    "recent": [
+      {
+        "title": "CDSL Share Price - Upstox",
+        "publisher": "Upstox",
+        "sentiment": "neutral",
+        "link": "https://news.google.com/rss/articles/CBMibkFVX3lxTE5YTFFuV3B2bk1CMWdHUW44UEJUaWFvUGVscmNNaGVOeUtWc1Rld3RXZWRUTk5KMDBodUduNkRTUWhMbmpwRnJROWpiajJIWVdQSjVKTXZvWWpqOFo0dnUxdWNubWZWQURoTlpyNkVB?oc=5"
+      },
+      {
+        "title": "CDSL Stock Price and Chart \u2014 NSE:CDSL - TradingView",
+        "publisher": "TradingView",
+        "sentiment": "neutral",
+        "link": "https://news.google.com/rss/articles/CBMiWEFVX3lxTE5jd1JydEttdW45cnlPQlphNDNqSi10bGJSMUZ6cVhQSW94WS14Mmc4bjkzOGRsYVJkSENuc3k1aUFaaFlNQmJ2eXlha3FYNlhwVkJuMmoxWDc?oc=5"
+      },
+      {
+        "title": "Sanofi India Share Price - Live NSE: SANOFI Stock Price & Chart - Upstox",
+        "publisher": "Upstox",
+        "sentiment": "neutral",
+        "link": "https://news.google.com/rss/articles/CBMia0FVX3lxTE9UaHJULWpVTVd0cXJsdHVzZHFTUWR1UDQ3Y0RzeDZPZFpFSU1QY2ZUb2dlNm9XbW5LUDRxamhVN1l2MTJybUU0ZlROTk5wbFJmMjkzc0JOejdpSENsY0hTSWxZV2hXUkJCUzA4?oc=5"
+      },
+      {
+        "title": "UNITEC FIBRES LIMITED Share Price - Upstox",
+        "publisher": "Upstox",
+        "sentiment": "neutral",
+        "link": "https://news.google.com/rss/articles/CBMibEFVX3lxTE54LWo0dmg0Vzd2cmFTdXZVTzB2eFVJZHZYcHoyMkhzZ3J1SHM0N2NBZ2Jmd2JINl9tcl9nZF9hR012UFBOWGlBN055MnJlaFNEY0JQbkdBbnNVNWtIVVNDRmhxNzYtQmlRUDY0RQ?oc=5"
+      }
+    ]
+  },
+  "data_gaps": []
+}

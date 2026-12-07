@@ -1,0 +1,18 @@
+{
+  "$schema": "https://embarko.ai/schema/embarko.json",
+  "appId": "cmw2cviiq0k0qw56wl35hcq5r",
+  "schedules": [
+    {
+      "name": "Market Hours Angel One 57-Strategy Scanner",
+      "cron": "*/5 9-15 * * 1-5",
+      "path": "/api/cron/scan",
+      "timezone": "Asia/Kolkata"
+    },
+    {
+      "name": "EOD Position & Paper Ledger Closing Audit",
+      "cron": "35 15 * * 1-5",
+      "path": "/api/cron/monitor",
+      "timezone": "Asia/Kolkata"
+    }
+  ]
+}

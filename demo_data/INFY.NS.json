@@ -1,0 +1,56 @@
+{
+  "symbol": "INFY.NS",
+  "name": "Infosys Limited",
+  "cap_segment": "large",
+  "sector": "Technology",
+  "price": {
+    "live": 1895.0,
+    "day_open": 1880.0,
+    "day_high": 1905.0,
+    "day_low": 1872.0,
+    "prev_close": 1885.0,
+    "day_change_pct": 0.53,
+    "volume": 6800000
+  },
+  "range_52w": {
+    "high": 2006.0,
+    "low": 1358.0,
+    "pct_from_high": -5.53,
+    "position_pct": 82.87
+  },
+  "technicals": {
+    "rvol": 1.18,
+    "price_vs_sma_pct": 1.9,
+    "window_return_pct": 2.1,
+    "swing_high": 1940.0,
+    "swing_low": 1845.0,
+    "day_range_position_pct": 69.7,
+    "trend": "up"
+  },
+  "analyst": {
+    "consensus": "buy",
+    "num_analysts": 42,
+    "buy_pct": 71.0,
+    "hold_pct": 21.0,
+    "sell_pct": 8.0,
+    "target_mean": 2040.0,
+    "target_low": 1650.0,
+    "target_high": 2250.0,
+    "upside_pct": 7.65
+  },
+  "news": {
+    "total": 3,
+    "positive": 2,
+    "negative": 0,
+    "neutral": 1,
+    "recent": [
+      {
+        "title": "Infosys expands AI enterprise deal pipeline across European banking clients",
+        "publisher": "Financial Express",
+        "sentiment": "positive",
+        "link": "https://example.com/infy1"
+      }
+    ]
+  },
+  "data_gaps": []
+}
