@@ -1647,6 +1647,7 @@ def enforce_global_security_gate():
         "/api/paper_trial_report",
         "/api/paper_trades/update",
         "/api/paper_trades/check_expired_momentum",
+        "/api/paper_trades/prune_stagnant",
         "/api/paper_trades/momentum_decisions",
         "/journey",
         "/api/journey",
@@ -1672,6 +1673,7 @@ def enforce_global_security_gate():
         or path.startswith("/api/smc/")
         or path.startswith("/api/macro_profile/")
         or path.startswith("/api/paper_trades/reactivate/")
+        or path.startswith("/api/paper_trades/close/")
         or path.startswith("/api/cron/")
         or path == "/telegram/webhook"
     ):
@@ -3270,6 +3272,32 @@ def paper_momentum_decisions_route():
         "status": "success",
         "decisions": sanitize_floats(summary.get("momentum_decisions", []))
     })
+
+
+@app.route("/api/paper_trades/prune_stagnant", methods=["POST", "GET"])
+def prune_stagnant_paper_trades_route():
+    """Automatically closes aged stagnant swing positions to free cash for strong new setups."""
+    from paper_trading_engine import prune_stagnant_positions, get_paper_trading_summary
+    closed = prune_stagnant_positions(max_stagnant_days=15, min_gain_pct=0.5)
+    summary = get_paper_trading_summary()
+    return jsonify({
+        "status": "success",
+        "closed_count": len(closed),
+        "closed_trades": sanitize_floats(closed),
+        "kpis": sanitize_floats(summary["kpis"]),
+    })
+
+
+@app.route("/api/paper_trades/close/<int:trade_id>", methods=["POST"])
+def close_paper_trade_route(trade_id: int):
+    """Manually exit an OPEN paper trade at live CMP to free capital."""
+    from paper_trading_engine import close_paper_trade_by_id, get_paper_trading_summary
+    payload = request.get_json(silent=True) or {}
+    exit_price = payload.get("exit_price")
+    res = close_paper_trade_by_id(trade_id, exit_price=exit_price, exit_reason="MANUAL_FREE_CASH")
+    summary = get_paper_trading_summary()
+    res["kpis"] = sanitize_floats(summary["kpis"])
+    return jsonify(sanitize_floats(res)), (200 if res.get("success") else 400)
 
 
 @app.route("/api/admin/sync_db", methods=["POST", "GET"])

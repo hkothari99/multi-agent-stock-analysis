@@ -260,28 +260,12 @@ def get_alpha_radar_data(force_refresh: bool = False) -> Dict[str, Any]:
     ranked_candidates.sort(key=lambda x: x["alpha_score"], reverse=True)
     top_5 = ranked_candidates[:5]
 
-    # Automatically log all Top 5 high-alpha recommendations into the live paper trading engine
+    # Tag ranked Top 5 picks without auto-logging on passive UI/API views
+    # (Users execute explicitly via 1-Click Paper Trade or the 57-strategy scanner logs verified signals)
     for idx, item in enumerate(top_5, 1):
         item["rank"] = idx
-        try:
-            tid = log_paper_trade(
-                symbol=item["symbol"],
-                horizon=item["horizon"],
-                strategy_name=item["strategy_setup"],
-                entry_price=item["entry_price"],
-                stop_loss=item["stop_loss"],
-                target_1=item["target_1"],
-                target_2=item["target_2"],
-                confidence=min(10, max(8, int(item["alpha_score"] / 10))),
-                company_name=item.get("name", item["symbol"]),
-                notes=f"Auto-Logged Top Setup #{idx} (Score: {item['alpha_score']}/100)"
-            )
-            item["paper_trade_id"] = tid
-            item["is_paper_traded"] = True
-        except Exception as e:
-            logger.debug(f"Auto-logging paper trade for {item['symbol']} failed: {e}")
-            item["paper_trade_id"] = None
-            item["is_paper_traded"] = False
+        item["paper_trade_id"] = None
+        item["is_paper_traded"] = False
 
     derivatives = compute_nifty_derivatives_pulse()
 

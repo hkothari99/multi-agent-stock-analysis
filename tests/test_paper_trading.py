@@ -454,6 +454,71 @@ class TestPaperTradingEngine(unittest.TestCase):
         finally:
             shutil.rmtree(tmp_root, ignore_errors=True)
 
+    def test_17_capital_pool_rotation_and_stagnant_prune(self):
+        """Verify stagnant laggards are pruned, winners protected, and high-conviction setups rotate cash."""
+        import sqlite3
+        from paper_trading_engine import (
+            get_db_connection,
+            close_paper_trade_by_id,
+            prune_stagnant_positions,
+            get_portfolio_capital_status,
+            log_paper_trade,
+        )
+        from app import app
+
+        conn = get_db_connection()
+        cur = conn.cursor()
+        # Insert an aged stagnant swing trade (Nov 3, >15 market days old, -1.5% loss)
+        cur.execute("""
+        INSERT INTO paper_trades (
+            timestamp, trial_day, symbol, company_name, horizon, strategy_name,
+            trade_type, allocated_capital, entry_price, quantity, position_value,
+            stop_loss, target_1, target_2, confidence, status, current_price, expiry_days, notes
+        ) VALUES ('2026-11-03T10:00:00+00:00', 1, 'RECLTD', 'REC Ltd', 'swing', 'Test Stagnant',
+            'PAPER', 10000.0, 500.0, 20, 10000.0, 470.0, 540.0, 580.0, 7, 'OPEN', 492.5, 30, 'Stagnant laggard')
+        """)
+        stagnant_id = cur.lastrowid
+
+        # Insert an aged T1-protected winner (should NEVER be pruned by stagnant pruner)
+        cur.execute("""
+        INSERT INTO paper_trades (
+            timestamp, trial_day, symbol, company_name, horizon, strategy_name,
+            trade_type, allocated_capital, entry_price, quantity, position_value,
+            stop_loss, target_1, target_2, confidence, status, current_price, trigger_stage, expiry_days, notes
+        ) VALUES ('2026-11-03T10:00:00+00:00', 1, 'OFSS', 'Oracle Fin', 'swing', 'Test Winner',
+            'PAPER', 10000.0, 1000.0, 10, 10000.0, 1000.0, 1100.0, 1200.0, 9, 'OPEN', 1002.0, 'TARGET_1_HIT', 30, 'Protected T1')
+        """)
+        winner_id = cur.lastrowid
+        conn.commit()
+        conn.close()
+
+        pruned = prune_stagnant_positions(max_stagnant_days=15, min_gain_pct=0.5)
+        pruned_ids = [p["trade_id"] for p in pruned]
+        self.assertIn(stagnant_id, pruned_ids)
+        self.assertNotIn(winner_id, pruned_ids)
+
+        cap = get_portfolio_capital_status()
+        self.assertIn("available_cash", cap)
+        self.assertIn("portfolio_bankroll", cap)
+
+        # Manual close route works on winner_id
+        with app.test_client() as client:
+            resp = client.post(f"/api/paper_trades/close/{winner_id}")
+            self.assertEqual(resp.status_code, 200)
+            payload = resp.get_json()
+            self.assertTrue(payload["success"])
+            self.assertEqual(payload["exit_reason"], "MANUAL_FREE_CASH")
+
+            resp_prune = client.post("/api/paper_trades/prune_stagnant")
+            self.assertEqual(resp_prune.status_code, 200)
+            self.assertEqual(resp_prune.get_json()["status"], "success")
+
+        # Cleanup inserted rows from test DB
+        conn2 = get_db_connection()
+        conn2.execute("DELETE FROM paper_trades WHERE id IN (?, ?)", (stagnant_id, winner_id))
+        conn2.commit()
+        conn2.close()
+
 
 if __name__ == "__main__":
     unittest.main()

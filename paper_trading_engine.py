@@ -152,9 +152,175 @@ def sync_cloud_database_if_needed():
 
 sync_cloud_database_if_needed()
 
-ALLOCATION_PER_TRADE = 10000.0  # Fixed ₹10,000 test paper allocation per trade
-TRIAL_TOTAL_DAYS = 30           # 30 market trading days trial (expanded from 15)
+ALLOCATION_PER_TRADE = 10000.0   # Fixed ₹10,000 test paper allocation per trade
+PORTFOLIO_BANKROLL_INR = 200000.0 # Active simulated risk bankroll pool (₹2,00,000)
+MAX_OPEN_PAPER_TRADES = 18        # Cap concurrent positions so cash cycles cleanly
+TRIAL_TOTAL_DAYS = 30             # 30 market trading days trial (expanded from 15)
 MCAP_EXEMPT_PREFIXES = ("TEST",)  # TEST trades bypass the gate for unit tests
+
+
+def get_portfolio_capital_status(include_test_trades: bool = False) -> Dict[str, Any]:
+    """Computes live bankroll, active deployed capital, open slot count, and free cash buffer."""
+    init_paper_trading_db()
+    conn = get_db_connection()
+    conn.row_factory = sqlite3.Row
+    cur = conn.cursor()
+    where_filter = "" if include_test_trades else "AND symbol NOT LIKE 'TEST%'"
+    cur.execute(
+        f"SELECT COUNT(*), COALESCE(SUM(entry_price * quantity), 0.0) FROM paper_trades WHERE status = 'OPEN' {where_filter}"
+    )
+    open_row = cur.fetchone()
+    open_count = int(open_row[0] or 0) if open_row else 0
+    active_invested = round(float(open_row[1] or 0.0), 2) if open_row else 0.0
+
+    cur.execute(
+        f"SELECT COALESCE(SUM(net_pnl), 0.0) FROM paper_trades WHERE status = 'CLOSED' {where_filter}"
+    )
+    closed_row = cur.fetchone()
+    realized_net = round(float(closed_row[0] or 0.0), 2) if closed_row else 0.0
+    conn.close()
+
+    total_bankroll = round(max(PORTFOLIO_BANKROLL_INR * 0.5, PORTFOLIO_BANKROLL_INR + realized_net), 2)
+    available_cash = round(max(0.0, total_bankroll - active_invested), 2)
+    utilization_pct = min(100.0, round((active_invested / max(total_bankroll, 1.0)) * 100.0, 1))
+    return {
+        "portfolio_bankroll": total_bankroll,
+        "base_bankroll": PORTFOLIO_BANKROLL_INR,
+        "realized_net_pnl": realized_net,
+        "active_invested": active_invested,
+        "available_cash": available_cash,
+        "utilization_pct": utilization_pct,
+        "open_count": open_count,
+        "max_open_positions": MAX_OPEN_PAPER_TRADES,
+    }
+
+
+def close_paper_trade_by_id(
+    trade_id: int,
+    exit_price: Optional[float] = None,
+    exit_reason: str = "MANUAL_FREE_CASH"
+) -> Dict[str, Any]:
+    """Cleanly exits an OPEN paper trade, records net P&L after taxes/DP fee, and frees its capital."""
+    init_paper_trading_db()
+    conn = get_db_connection()
+    conn.row_factory = sqlite3.Row
+    cur = conn.cursor()
+    cur.execute("SELECT * FROM paper_trades WHERE id = ?", (trade_id,))
+    row = cur.fetchone()
+    if not row:
+        conn.close()
+        return {"success": False, "error": f"Trade #{trade_id} not found"}
+    t = dict(row)
+    if t["status"] != "OPEN":
+        conn.close()
+        return {"success": False, "error": f"Trade #{trade_id} ({t['symbol']}) is already CLOSED"}
+
+    sym = t["symbol"]
+    entry = float(t["entry_price"])
+    qty = int(t["quantity"])
+    horizon = str(t["horizon"] or "swing")
+    fill_price = float(exit_price or t.get("current_price") or entry)
+    if fill_price <= 0:
+        fill_price = entry
+
+    gross, friction, tax, dp, net = calculate_paper_trade_pnl(entry, fill_price, qty, horizon)
+    pnl_pct = round(((fill_price - entry) / entry) * 100.0, 2)
+    ts = datetime.now(timezone.utc).isoformat()
+    existing_notes = str(t.get("notes") or "")
+    close_note = f"Closed via {exit_reason} @ ₹{fill_price:,.2f} (Freed ₹{entry * qty:,.0f})"
+    combined_notes = f"{existing_notes} | {close_note}" if existing_notes else close_note
+
+    cur.execute("""
+    UPDATE paper_trades
+    SET status = 'CLOSED', current_price = ?, exit_price = ?, exit_time = ?,
+        exit_reason = ?, gross_pnl = ?, statutory_tax = ?, brokerage_friction = ?,
+        dp_charge = ?, net_pnl = ?, pnl_percent = ?, trigger_stage = ?, notes = ?
+    WHERE id = ?
+    """, (
+        fill_price, fill_price, ts, exit_reason, gross, tax, friction, dp, net, pnl_pct,
+        exit_reason, combined_notes, trade_id
+    ))
+    conn.commit()
+    conn.close()
+
+    try:
+        from memory.trading_memory import log_trade_outcome
+        log_trade_outcome(trade_id=trade_id, exit_price=fill_price, net_pnl_pct=pnl_pct, exit_reason=exit_reason, holding_days=0)
+    except Exception:
+        pass
+
+    logger.info(f"[PAPER {exit_reason} #{trade_id}] {sym} closed @ ₹{fill_price:.2f} | Net: ₹{net:+.2f} | Freed ₹{entry * qty:,.0f}")
+    return {
+        "success": True,
+        "trade_id": trade_id,
+        "symbol": sym,
+        "exit_price": fill_price,
+        "exit_reason": exit_reason,
+        "net_pnl": net,
+        "pnl_percent": pnl_pct,
+        "freed_capital": round(entry * qty, 2),
+    }
+
+
+def prune_stagnant_positions(
+    max_stagnant_days: int = 15,
+    min_gain_pct: float = 0.5,
+    max_to_close: Optional[int] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Frees dead capital from stagnant/underperforming swing positions that have aged without breaking out,
+    while protecting active Target-1 winners (TARGET_1_HIT) and fresh setups.
+    Returns list of closed trade summaries sorted weakest-first.
+    """
+    init_paper_trading_db()
+    conn = get_db_connection()
+    conn.row_factory = sqlite3.Row
+    cur = conn.cursor()
+    cur.execute("""
+        SELECT * FROM paper_trades
+        WHERE status = 'OPEN' AND LOWER(horizon) = 'swing' AND symbol NOT LIKE 'TEST%'
+    """)
+    rows = [dict(r) for r in cur.fetchall()]
+    conn.close()
+
+    if not rows:
+        return []
+
+    from market_calendar import calculate_trial_market_days
+    now_ist = get_ist_now()
+    candidates = []
+    for t in rows:
+        if t.get("trigger_stage") == "TARGET_1_HIT":
+            continue
+        entry = float(t["entry_price"] or 0.0)
+        cmp_val = float(t.get("current_price") or entry)
+        if entry <= 0:
+            continue
+        pnl_pct = ((cmp_val - entry) / entry) * 100.0
+        trade_date = str(t.get("timestamp") or "")[:10]
+        try:
+            cal = calculate_trial_market_days(trade_date, total_target_days=60, as_of_date=now_ist.date())
+            elapsed_days = len(cal.get("trading_days_elapsed", [])) or 1
+        except Exception:
+            elapsed_days = 1
+        roll_cnt = int(t.get("rollover_count") or 0)
+
+        is_stale_flat = elapsed_days >= max_stagnant_days and pnl_pct <= min_gain_pct
+        is_stale_rolled = roll_cnt >= 1 and elapsed_days >= 18 and pnl_pct <= 0.5
+        if is_stale_flat or is_stale_rolled:
+            candidates.append((pnl_pct, -elapsed_days, t))
+
+    candidates.sort(key=lambda item: (item[0], item[1]))
+    if max_to_close is not None:
+        candidates = candidates[:max_to_close]
+
+    closed_results = []
+    for _, _, t in candidates:
+        reason = "CAPITAL_ROTATED" if max_to_close is not None else "STAGNANT_EXIT"
+        res = close_paper_trade_by_id(t["id"], exit_price=t.get("current_price") or t["entry_price"], exit_reason=reason)
+        if res.get("success"):
+            closed_results.append(res)
+    return closed_results
 
 # ── 3-Tier MCap Gate ────────────────────────────────────────────────────────
 # Tier 1 — Large/Mega-Cap (MCap ≥ ₹20,000 Cr): Full ₹10,000 allocation, all strategies.
@@ -641,15 +807,37 @@ def log_paper_trade(
     conn = get_db_connection()
     cursor = conn.cursor()
 
-    # Prevent duplicate open paper trade for same symbol & horizon
+    # Prevent duplicate open paper trade for same symbol & horizon (case-insensitive)
     cursor.execute("""
-    SELECT id FROM paper_trades WHERE symbol = ? AND horizon = ? AND status = 'OPEN'
+    SELECT id FROM paper_trades WHERE UPPER(symbol) = ? AND LOWER(horizon) = ? AND status = 'OPEN'
     """, (sym, horizon.lower()))
     existing = cursor.fetchone()
     if existing:
         conn.close()
         logger.info(f"Open paper trade already active for {sym} ({horizon}) with ID {existing[0]}")
         return existing[0]
+
+    # Portfolio Bankroll Budget & Smart Capital Rotation (exempt TEST* unit fixtures)
+    if not sym.startswith("TEST"):
+        cap_state = get_portfolio_capital_status()
+        if cap_state["available_cash"] < position_val or cap_state["open_count"] >= MAX_OPEN_PAPER_TRADES:
+            # First release stagnant aged laggards (>= 15 market days, <= +0.5%)
+            prune_stagnant_positions(max_stagnant_days=15, min_gain_pct=0.5)
+            cap_state = get_portfolio_capital_status()
+
+            # For high-conviction (>= 9/10) breakouts, rotate weakest >= 10d flat/negative position
+            if (cap_state["available_cash"] < position_val or cap_state["open_count"] >= MAX_OPEN_PAPER_TRADES) and int(confidence) >= 9:
+                prune_stagnant_positions(max_stagnant_days=10, min_gain_pct=0.5, max_to_close=1)
+                cap_state = get_portfolio_capital_status()
+
+            if cap_state["available_cash"] < position_val or cap_state["open_count"] >= MAX_OPEN_PAPER_TRADES:
+                conn.close()
+                logger.warning(
+                    f"[CAPITAL GATE] Skipped {sym} (₹{position_val:,.0f}): "
+                    f"Free Cash ₹{cap_state['available_cash']:,.0f}, Open {cap_state['open_count']}/{MAX_OPEN_PAPER_TRADES}. "
+                    f"Active winners protected."
+                )
+                return -3
 
     resolved_expiry = _resolve_max_hold_days(horizon, notes)
     cursor.execute("""
@@ -1719,6 +1907,14 @@ def reconcile_paper_trades_day_ohlc(
         today_exits = update_paper_trades_live(auto_rollover=True)
         all_exits.extend(today_exits)
 
+        # Step 2.5: Recycle capital from aged stagnant swing laggards (>= 15 market days, <= +0.5%)
+        stagnant_exits = []
+        try:
+            stagnant_exits = prune_stagnant_positions(max_stagnant_days=15, min_gain_pct=0.5)
+            all_exits.extend(stagnant_exits)
+        except Exception as st_err:
+            logger.warning(f"Stagnant capital prune warning: {st_err}")
+
         # Step 3: Check previously TIME_EXPIRED swing trades for renewed momentum & re-add
         reactivated = []
         if auto_reactivate_expired:
@@ -1732,6 +1928,7 @@ def reconcile_paper_trades_day_ohlc(
             "checked_symbols": len(open_syms),
             "missed_days_replayed": missed_days_checked,
             "exits_count": len(all_exits),
+            "stagnant_pruned_count": len(stagnant_exits),
             "reactivated_count": len(reactivated),
         }
 
@@ -1909,7 +2106,11 @@ def get_paper_trading_summary(include_test_trades: bool = False) -> Dict[str, An
             "total_closed_allocated": total_closed_allocated,
             "total_cumulative_invested": total_cumulative_invested,
             "total_cumulative_allocated": total_cumulative_allocated,
-            "total_return_pct": total_return_pct
+            "total_return_pct": total_return_pct,
+            "portfolio_bankroll": round(max(PORTFOLIO_BANKROLL_INR * 0.5, PORTFOLIO_BANKROLL_INR + realized_net_pnl), 2),
+            "available_cash": round(max(0.0, max(PORTFOLIO_BANKROLL_INR * 0.5, PORTFOLIO_BANKROLL_INR + realized_net_pnl) - total_active_invested), 2),
+            "utilization_pct": min(100.0, round((total_active_invested / max(max(PORTFOLIO_BANKROLL_INR * 0.5, PORTFOLIO_BANKROLL_INR + realized_net_pnl), 1.0)) * 100.0, 1)),
+            "max_open_positions": MAX_OPEN_PAPER_TRADES
         },
         "by_horizon": by_horizon,
         "open_trades": open_trades,
@@ -2123,10 +2324,10 @@ def render_paper_trading_html(summary: Dict[str, Any]) -> str:
         sector_invested[sec] = sector_invested.get(sec, 0.0) + inv
 
     total_active_val = kpis.get("total_active_current_value", 0.0) or 1.0
-    simulated_bankroll = 200000.0
+    simulated_bankroll = kpis.get("portfolio_bankroll", PORTFOLIO_BANKROLL_INR)
     active_inv = kpis.get("total_active_invested", 0.0)
-    utilization_pct = min(100.0, round((active_inv / simulated_bankroll) * 100.0, 1))
-    cash_buffer = max(0.0, simulated_bankroll - active_inv)
+    utilization_pct = kpis.get("utilization_pct", min(100.0, round((active_inv / max(simulated_bankroll, 1.0)) * 100.0, 1)))
+    cash_buffer = kpis.get("available_cash", max(0.0, simulated_bankroll - active_inv))
 
     sector_chips = ""
     for sec, val in sorted(sector_invested.items(), key=lambda x: x[1], reverse=True):
@@ -2140,7 +2341,7 @@ def render_paper_trading_html(summary: Dict[str, Any]) -> str:
 
     open_rows = ""
     if not open_trades:
-        open_rows = "<tr><td colspan='13' class='py-8 text-center text-slate-500'>No active open paper trades right now. New signals will auto-populate during market hours.</td></tr>"
+        open_rows = "<tr><td colspan='14' class='py-8 text-center text-slate-500'>No active open paper trades right now. New signals will auto-populate during market hours.</td></tr>"
     else:
         for t in open_trades:
             cmp_val = t["current_price"] or t["entry_price"]
@@ -2211,6 +2412,11 @@ def render_paper_trading_html(summary: Dict[str, Any]) -> str:
                 <td class="py-3 px-4 font-mono text-cyan-400 text-xs font-semibold">{hold_pill} (Day {elapsed_t})</td>
                 <td class="py-3 px-4">{stage_badge}</td>
                 <td class="py-3 px-4 font-mono font-bold {color}">₹{pnl_inr:+,.2f} ({pnl_pct:+.2f}%)</td>
+                <td class="py-3 px-4">
+                    <button onclick="freeTradeCapital({t['id']}, '{t['symbol']}')" class="px-2 py-1 rounded bg-rose-500/20 hover:bg-rose-500/40 text-rose-300 border border-rose-500/30 text-[11px] font-mono transition">
+                        Free Cash
+                    </button>
+                </td>
             </tr>
             """
 
@@ -2315,6 +2521,9 @@ def render_paper_trading_html(summary: Dict[str, Any]) -> str:
                 <a href="/" class="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium transition flex items-center gap-1.5">
                     ← Main Terminal
                 </a>
+                <button id="btn-prune-stagnant" onclick="pruneStagnantCapital()" class="px-3.5 py-1.5 rounded-lg bg-amber-600/80 hover:bg-amber-500 text-white text-xs font-semibold shadow-lg shadow-amber-900/30 transition flex items-center gap-1.5">
+                    ♻️ Free Stagnant Cash
+                </button>
                 <button id="btn-scan-expired" onclick="scanExpiredMomentum()" class="px-3.5 py-1.5 rounded-lg bg-purple-600/80 hover:bg-purple-500 text-white text-xs font-semibold shadow-lg shadow-purple-900/30 transition flex items-center gap-1.5">
                     🤖 Scan Expired Momentum
                 </button>
@@ -2375,7 +2584,7 @@ def render_paper_trading_html(summary: Dict[str, Any]) -> str:
                     <span>Active Capital: <strong class="text-white font-bold">₹{active_inv:,.2f}</strong></span>
                     <span>Free Buffer: <strong class="text-emerald-400 font-bold">₹{cash_buffer:,.2f}</strong></span>
                 </div>
-                <div class="text-[10px] text-slate-500 font-mono mt-1">Simulated allocation on ₹2,00,000 risk bankroll</div>
+                <div class="text-[10px] text-slate-500 font-mono mt-1">Dynamic bankroll ₹{simulated_bankroll:,.0f} · Max {MAX_OPEN_PAPER_TRADES} slots · Recycled ₹{kpis['total_closed_returned']:,.0f}</div>
             </div>
 
             <!-- Milestone & Risk Shield -->
@@ -2554,6 +2763,7 @@ def render_paper_trading_html(summary: Dict[str, Any]) -> str:
                             <th class="py-3 px-4">Est. Hold</th>
                             <th class="py-3 px-4">Stage / Trigger Status</th>
                             <th class="py-3 px-4">Unrealized PnL</th>
+                            <th class="py-3 px-4">Action</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -2569,7 +2779,7 @@ def render_paper_trading_html(summary: Dict[str, Any]) -> str:
                             <td class="py-3.5 px-4 text-cyan-300 font-extrabold text-sm">₹{kpis['total_active_current_value']:,.2f}</td>
                             <td colspan="3" class="py-3.5 px-4 text-slate-400">Nominal: ₹{kpis['total_active_allocated']:,.2f}</td>
                             <td class="py-3.5 px-4 font-bold text-slate-300 text-right">Running MTM:</td>
-                            <td class="py-3.5 px-4 {pnl_class} font-extrabold text-sm">₹{kpis['unrealized_net_pnl']:+,.2f} ({kpis['active_return_pct']:+.2f}%)</td>
+                            <td colspan="2" class="py-3.5 px-4 {pnl_class} font-extrabold text-sm">₹{kpis['unrealized_net_pnl']:+,.2f} ({kpis['active_return_pct']:+.2f}%)</td>
                         </tr>
                     </tfoot>
                 </table>
@@ -2719,6 +2929,40 @@ def render_paper_trading_html(summary: Dict[str, Any]) -> str:
                 }}
             }} catch (e) {{
                 showSyncToast('⚠️ Error reactivating trade: ' + e, true);
+            }}
+        }}
+
+        async function pruneStagnantCapital() {{
+            const btn = document.getElementById('btn-prune-stagnant');
+            if (btn) {{ btn.disabled = true; btn.textContent = '⏳ Freeing Stagnant Cash...'; }}
+            try {{
+                const res = await fetch('/api/paper_trades/prune_stagnant', {{ method: 'POST' }});
+                const data = await res.json();
+                if (res.ok && data.status === 'success') {{
+                    showSyncToast(`♻️ Recycled ${{data.closed_count || 0}} stagnant slot(s) · Free Buffer now ₹${{Number(data.kpis?.available_cash || 0).toLocaleString('en-IN')}}`, false);
+                    setTimeout(() => window.location.reload(), 900);
+                }} else {{
+                    showSyncToast('⚠️ Prune failed: ' + (data.error || res.status), true);
+                    if (btn) {{ btn.disabled = false; btn.textContent = '♻️ Free Stagnant Cash'; }}
+                }}
+            }} catch (e) {{
+                showSyncToast('⚠️ Error freeing stagnant capital: ' + e, true);
+                if (btn) {{ btn.disabled = false; btn.textContent = '♻️ Free Stagnant Cash'; }}
+            }}
+        }}
+
+        async function freeTradeCapital(tradeId, sym) {{
+            try {{
+                const res = await fetch(`/api/paper_trades/close/${{tradeId}}`, {{ method: 'POST' }});
+                const data = await res.json();
+                if (res.ok && data.success) {{
+                    showSyncToast(`💸 Closed ${{sym}} @ ₹${{data.exit_price}} · Freed ₹${{Number(data.freed_capital || 0).toLocaleString('en-IN')}} (Net ₹${{data.net_pnl}})`, false);
+                    setTimeout(() => window.location.reload(), 800);
+                }} else {{
+                    showSyncToast('⚠️ Could not close trade: ' + (data.error || 'Denied'), true);
+                }}
+            }} catch (e) {{
+                showSyncToast('⚠️ Error freeing trade capital: ' + e, true);
             }}
         }}
     </script>
