@@ -6,6 +6,7 @@ Includes institutional-grade friction (STT, GST, exchange fees ~0.1%).
 """
 
 import os
+import sys
 import sqlite3
 import json
 import logging
@@ -24,14 +25,36 @@ TRANSACTION_FRICTION_PCT = 0.20  # 0.20% round-trip friction (STT 0.10% + Exchan
 # Note: Delivery trades may incur DP charges (~₹14.75/trade). Full model in risk_engine.py.
 
 
+def _is_test_runtime() -> bool:
+    return "pytest" in sys.modules or "unittest" in sys.modules or os.getenv("TESTING") == "1"
+
+
+def get_signals_db_path() -> str:
+    """Returns active signals DB path, isolating pytest/unittest runs from production signals.db."""
+    env_path = os.getenv("SIGNALS_DB_PATH")
+    if env_path:
+        return env_path
+    if _is_test_runtime():
+        return os.path.join(BASE_DIR, "tests", "test_paper_signals.db")
+    return DB_PATH
+
+
+def get_trading_memory_path() -> str:
+    """Returns active reflection markdown log path, isolating test runs from repo trading_memory.md."""
+    if _is_test_runtime():
+        return os.path.join(BASE_DIR, "tests", "test_trading_memory.md")
+    return TRADING_MEMORY_PATH
+
+
 def _recover_db_if_corrupt():
     """Atomically recovers DATA_DIR/signals.db from bundled BASE_DB_PATH if disk image is malformed."""
-    if os.path.abspath(DB_PATH) == os.path.abspath(BASE_DB_PATH) or not os.path.exists(BASE_DB_PATH):
+    active_db = get_signals_db_path()
+    if os.path.abspath(active_db) == os.path.abspath(BASE_DB_PATH) or not os.path.exists(BASE_DB_PATH):
         return
     try:
         from paper_trading_engine import safe_replace_db
-        safe_replace_db(BASE_DB_PATH, DB_PATH)
-        logger.warning(f"Recovered corrupt SQLite DB at {DB_PATH} from {BASE_DB_PATH}")
+        safe_replace_db(BASE_DB_PATH, active_db)
+        logger.warning(f"Recovered corrupt SQLite DB at {active_db} from {BASE_DB_PATH}")
     except Exception as e:
         logger.error(f"Failed SQLite recovery: {e}")
 
@@ -39,7 +62,7 @@ def _recover_db_if_corrupt():
 def get_db_connection():
     """Returns unified database connection (Turso Cloud libSQL or WAL-mode local SQLite)."""
     from core.db_adapter import get_signals_connection
-    return get_signals_connection(DB_PATH, timeout=30.0)
+    return get_signals_connection(get_signals_db_path(), timeout=30.0)
 
 
 def init_db():
@@ -589,13 +612,14 @@ def backup_databases() -> Tuple[bool, str]:
     """Safely backs up signals.db and audit.db to backup files."""
     import shutil
     try:
-        base_dir = os.path.dirname(DB_PATH)
+        active_db = get_signals_db_path()
+        base_dir = os.path.dirname(active_db)
         sig_backup = os.path.join(base_dir, "signals_backup.db")
         audit_db = os.path.join(base_dir, "audit.db")
         audit_backup = os.path.join(base_dir, "audit_backup.db")
 
-        if os.path.exists(DB_PATH):
-            shutil.copy2(DB_PATH, sig_backup)
+        if os.path.exists(active_db):
+            shutil.copy2(active_db, sig_backup)
         if os.path.exists(audit_db):
             shutil.copy2(audit_db, audit_backup)
 
@@ -666,14 +690,15 @@ def record_trade_reflection(
     conn.commit()
     conn.close()
 
-    # Append to trading_memory.md
+    # Append to trading_memory.md (isolated during test runs)
+    mem_path = get_trading_memory_path()
     try:
-        if not os.path.exists(TRADING_MEMORY_PATH):
-            with open(TRADING_MEMORY_PATH, "w", encoding="utf-8") as f:
+        if not os.path.exists(mem_path):
+            with open(mem_path, "w", encoding="utf-8") as f:
                 f.write("# 🧠 TauricResearch TradingAgents — Institutional Trading Memory & Reflections\n\n")
                 f.write("Continuous self-learning post-mortem log tracking trade setups, Alpha vs NIFTY 50, and tactical lessons.\n\n---\n\n")
 
-        with open(TRADING_MEMORY_PATH, "a", encoding="utf-8") as f:
+        with open(mem_path, "a", encoding="utf-8") as f:
             date_str = datetime.now().strftime("%d %b %Y %H:%M")
             f.write(f"### [{date_str}] {clean_sym} ({horizon.upper()}) · Outcome: {outcome}\n")
             f.write(f"- **Net Return**: {pnl_pct:+.2f}% | **NIFTY Benchmark**: {nifty_benchmark_pct:+.2f}% | **Alpha vs Benchmark**: **{alpha_pct:+.2f}%**\n")
@@ -697,11 +722,11 @@ def record_trade_reflection(
     }
 
 
-def get_ticker_memory(symbol: str, limit: int = 5, db_path: str = DB_PATH) -> List[Dict[str, Any]]:
+def get_ticker_memory(symbol: str, limit: int = 5, db_path: Optional[str] = None) -> List[Dict[str, Any]]:
     """Retrieve historical reflections and lessons for a specific ticker."""
     init_db()
     clean_sym = symbol.upper().replace(".NS", "").replace(".BO", "").strip()
-    conn = sqlite3.connect(db_path)
+    conn = sqlite3.connect(db_path) if db_path else get_db_connection()
     cursor = conn.cursor()
     cursor.execute("""
     SELECT timestamp, horizon, outcome, entry_price, exit_price, pnl_percent, nifty_benchmark_pct, alpha_pct, lesson
@@ -728,14 +753,14 @@ def get_ticker_memory(symbol: str, limit: int = 5, db_path: str = DB_PATH) -> Li
     return memories
 
 
-def get_portfolio_context(db_path: str = DB_PATH, total_capital: float = 20000.0) -> Dict[str, Any]:
+def get_portfolio_context(db_path: Optional[str] = None, total_capital: float = 20000.0) -> Dict[str, Any]:
     """
     TauricResearch TradingAgents PortfolioContext Engine:
     Tracks active capital, open positions, total allocation, cash balance,
     and single-trade / daily risk limits based on ₹20,000 retail account rules.
     """
     init_user_trades_db()
-    conn = sqlite3.connect(db_path)
+    conn = sqlite3.connect(db_path) if db_path else get_db_connection()
     cursor = conn.cursor()
     cursor.execute("""
     SELECT id, timestamp, symbol, entry_price, quantity, notes
@@ -780,11 +805,11 @@ def get_portfolio_context(db_path: str = DB_PATH, total_capital: float = 20000.0
     }
 
 
-def get_position_for_symbol(symbol: str, db_path: str = DB_PATH) -> Optional[Dict[str, Any]]:
+def get_position_for_symbol(symbol: str, db_path: Optional[str] = None) -> Optional[Dict[str, Any]]:
     """Check if the user actively holds an open position for this ticker."""
     init_user_trades_db()
     sym = symbol.upper().replace(".NS", "").replace(".BO", "").strip()
-    conn = sqlite3.connect(db_path)
+    conn = sqlite3.connect(db_path) if db_path else get_db_connection()
     cursor = conn.cursor()
     cursor.execute("""
     SELECT id, timestamp, symbol, entry_price, quantity, notes

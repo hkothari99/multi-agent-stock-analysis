@@ -175,9 +175,11 @@ class TestFIIDIIAndMarketBreadth(unittest.TestCase):
         self.assertEqual(res["bias"], "BULLISH_CONTRARIAN")
         self.assertIn("CONTRARIAN BUY", res["signal"])
 
-        # Test B: Full Report execution
-        report = get_social_and_insider_intelligence("INFY")
+        # Test B: Full Report execution + 15m cache hit
+        report = get_social_and_insider_intelligence("INFY", force_refresh=True)
         self.assertIn("reddit", report)
+        report_cached = get_social_and_insider_intelligence("INFY")
+        self.assertEqual(report["timestamp"], report_cached["timestamp"])
         self.assertIn("twitter", report)
         self.assertIn("insider_filings", report)
         self.assertIn("smart_money_divergence", report)

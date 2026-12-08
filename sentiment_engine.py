@@ -216,10 +216,31 @@ def evaluate_smart_money_divergence(
     }
 
 
-def get_social_and_insider_intelligence(symbol: str = "NIFTY") -> Dict[str, Any]:
+def get_social_and_insider_intelligence(symbol: str = "NIFTY", force_refresh: bool = False) -> Dict[str, Any]:
     """
-    Top-level function returning unified social mood and legal insider report.
+    Top-level function returning unified social mood and legal insider report
+    with 15-minute file cache keyed per symbol.
     """
+    cache_key = symbol.upper().replace(".NS", "").replace(".BO", "").strip() or "NIFTY"
+    now_ts = time.time()
+    cache_store: Dict[str, Any] = {}
+
+    if os.path.exists(CACHE_FILE):
+        try:
+            with open(CACHE_FILE, "r", encoding="utf-8") as f:
+                loaded = json.load(f)
+            if isinstance(loaded, dict):
+                cache_store = loaded
+        except Exception:
+            cache_store = {}
+
+    if not force_refresh and cache_key in cache_store:
+        entry = cache_store[cache_key]
+        if isinstance(entry, dict) and (now_ts - entry.get("cached_at", 0) < CACHE_TTL_SECONDS):
+            cached_data = entry.get("data")
+            if isinstance(cached_data, dict):
+                return cached_data
+
     reddit = fetch_reddit_mood(symbol)
     twitter = fetch_twitter_mood(symbol)
     insider = get_sebi_insider_filings(symbol)
@@ -230,7 +251,7 @@ def get_social_and_insider_intelligence(symbol: str = "NIFTY") -> Dict[str, Any]
 
     matrix = evaluate_smart_money_divergence(reddit, twitter, insider, fii_dii_score=fii_score)
 
-    return {
+    result = {
         "symbol": symbol.upper(),
         "reddit": reddit,
         "twitter": twitter,
@@ -238,6 +259,21 @@ def get_social_and_insider_intelligence(symbol: str = "NIFTY") -> Dict[str, Any]
         "smart_money_divergence": matrix,
         "timestamp": datetime.now(timezone.utc).isoformat()
     }
+
+    try:
+        cache_store[cache_key] = {"cached_at": now_ts, "data": result}
+        # Bound cache size to latest 25 symbols
+        if len(cache_store) > 25:
+            oldest_keys = sorted(cache_store.keys(), key=lambda k: cache_store[k].get("cached_at", 0))[:-25]
+            for ok in oldest_keys:
+                cache_store.pop(ok, None)
+        os.makedirs(os.path.dirname(CACHE_FILE), exist_ok=True)
+        with open(CACHE_FILE, "w", encoding="utf-8") as f:
+            json.dump(cache_store, f)
+    except Exception as e:
+        logger.debug(f"Could not write sentiment cache: {e}")
+
+    return result
 
 
 if __name__ == "__main__":

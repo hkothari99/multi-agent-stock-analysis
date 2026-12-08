@@ -71,15 +71,24 @@ def check_sebi_overtrading_cap(
     try:
         conn = get_signals_connection(db_path)
         cur = conn.cursor()
+        cur.execute("PRAGMA table_info(signals)")
+        sig_cols = {r[1] for r in cur.fetchall() if len(r) > 1}
+        if not sig_cols:
+            conn.close()
+            return False, "Signals table not initialized; 0 trades logged."
+
+        horizon_col = "horizon" if "horizon" in sig_cols else ("timeframe" if "timeframe" in sig_cols else None)
+        cond_clause = f"(lower({horizon_col}) LIKE '%intraday%' OR lower(verdict) = 'buy')" if horizon_col else "lower(verdict) = 'buy'"
+
         now_utc = datetime.now(timezone.utc)
         today_str = now_utc.strftime("%Y-%m-%d")
         week_ago_str = (now_utc - timedelta(days=7)).strftime("%Y-%m-%d")
 
         # Query daily intraday count
         cur.execute(
-            """SELECT COUNT(*) FROM signals
+            f"""SELECT COUNT(*) FROM signals
                WHERE date(timestamp) = date(?)
-               AND (lower(timeframe) LIKE '%intraday%' OR lower(verdict) = 'buy')""",
+               AND {cond_clause}""",
             (today_str,)
         )
         row_day = cur.fetchone()
@@ -87,9 +96,9 @@ def check_sebi_overtrading_cap(
 
         # Query weekly intraday count
         cur.execute(
-            """SELECT COUNT(*) FROM signals
+            f"""SELECT COUNT(*) FROM signals
                WHERE date(timestamp) >= date(?)
-               AND (lower(timeframe) LIKE '%intraday%' OR lower(verdict) = 'buy')""",
+               AND {cond_clause}""",
             (week_ago_str,)
         )
         row_week = cur.fetchone()

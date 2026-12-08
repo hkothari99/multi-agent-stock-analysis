@@ -76,5 +76,7 @@ tests/*_backup.db
 Thumbs.db
 
 # Test run artifacts
-*TEST_LOSER.md
 *TEST_*.md
+tests/test_trading_memory.md
+tests/test_paper_signals.db*
+tests/*_backup.db

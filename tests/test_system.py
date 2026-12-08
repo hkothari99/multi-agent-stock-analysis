@@ -33,7 +33,8 @@ from signals_tracker import (
     format_exit_telegram_message, get_weekly_report_summary,
     get_portfolio_context, get_position_for_symbol, get_ticker_memory,
     record_trade_reflection, log_user_trade, close_user_trade, undo_last_user_trade,
-    check_circuit_breaker, trip_circuit_breaker, reset_circuit_breaker, backup_databases
+    check_circuit_breaker, trip_circuit_breaker, reset_circuit_breaker, backup_databases,
+    get_db_connection as get_tracker_db_conn, get_signals_db_path, get_trading_memory_path
 )
 from backtest_engine import StrategyBacktestRunner, run_full_suite_backtest
 from core.db_adapter import get_signals_connection
@@ -377,7 +378,7 @@ class TestStockAnalysisSystem(unittest.TestCase):
                 self.assertIn("win_rate", data)
                 self.assertIn("confidence_calibration", data)
         finally:
-            with get_signals_connection() as conn:
+            with get_tracker_db_conn() as conn:
                 conn.cursor().execute("DELETE FROM signals WHERE symbol = 'PERFTEST.NS'")
                 conn.commit()
 
@@ -430,7 +431,7 @@ class TestStockAnalysisSystem(unittest.TestCase):
                 self.assertIn("win_rate_pct", data)
                 self.assertIn("by_horizon", data)
         finally:
-            with get_signals_connection() as conn:
+            with get_tracker_db_conn() as conn:
                 conn.cursor().execute("DELETE FROM signals WHERE symbol = 'EXITTEST.NS'")
                 conn.commit()
 
@@ -509,8 +510,8 @@ class TestStockAnalysisSystem(unittest.TestCase):
         self.assertGreaterEqual(len(mem), 1)
         self.assertEqual(mem[0]["outcome"], "HIT_T1")
 
-        # Verify trading_memory.md created and updated
-        mem_file = os.path.join(self.base_dir, "trading_memory.md")
+        # Verify trading_memory.md created and updated (in isolated test path)
+        mem_file = get_trading_memory_path()
         self.assertTrue(os.path.exists(mem_file))
         with open(mem_file, "r", encoding="utf-8") as f:
             content = f.read()
@@ -659,7 +660,7 @@ class TestStockAnalysisSystem(unittest.TestCase):
         success, b_msg = backup_databases()
         self.assertTrue(success)
         self.assertIn("backed up", b_msg)
-        backup_file = os.path.join(self.base_dir, "signals_backup.db")
+        backup_file = os.path.join(os.path.dirname(get_signals_db_path()), "signals_backup.db")
         self.assertTrue(os.path.exists(backup_file))
 
     def test_30_telegram_undo_and_confirmation(self):
@@ -785,6 +786,10 @@ class TestStockAnalysisSystem(unittest.TestCase):
 
         exceeded_intra, msg_intra = check_sebi_overtrading_cap(db_path="non_existent.db", horizon="intraday")
         self.assertFalse(exceeded_intra)
+
+        exceeded_real, msg_real = check_sebi_overtrading_cap(db_path=get_signals_db_path(), horizon="intraday")
+        self.assertIsInstance(exceeded_real, bool)
+        self.assertNotIn("bypass on query error", msg_real)
 
     def test_37_literature_backtest_runner(self):
         """Verify backtest runner execution on Holy Grail, Weinstein Stage 2, Turtle Soup, and Academic ORB."""

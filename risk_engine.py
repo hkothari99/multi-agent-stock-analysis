@@ -424,67 +424,17 @@ def check_sebi_overtrading_cap(
     max_weekly: int = 5
 ) -> Tuple[bool, str]:
     """
-    SEBI Overtrading Safeguard:
-    Empirical research shows 7 in 10 intraday traders lose money due to overtrading churn.
+    SEBI Overtrading Safeguard (delegates to shared implementation in risk.hurdles):
     Enforces a strict cap of max 2 intraday trades per day and max 5 intraday trades per week.
     Returns (cap_exceeded, reason).
     """
-    if horizon.lower() not in ("intraday", "orb", "0-1 day"):
-        return False, "SEBI overtrading cap only applies to intraday horizons."
-
-    from core.db_adapter import is_cloud_db_active, get_signals_connection
-    if not is_cloud_db_active(db_path) and not os.path.exists(db_path):
-        return False, "Database not found; 0 trades logged."
-
-    try:
-        conn = get_signals_connection(db_path)
-        cur = conn.cursor()
-        now_utc = datetime.now(timezone.utc)
-        today_str = now_utc.strftime("%Y-%m-%d")
-        week_ago_str = (now_utc - timedelta(days=7)).strftime("%Y-%m-%d")
-
-        # Query daily intraday count
-        cur.execute(
-            """SELECT COUNT(*) FROM signals
-               WHERE date(timestamp) = date(?)
-               AND (lower(timeframe) LIKE '%intraday%' OR lower(verdict) = 'buy')""",
-            (today_str,)
-        )
-        row_day = cur.fetchone()
-        daily_count = row_day[0] if row_day else 0
-
-        # Query weekly intraday count
-        cur.execute(
-            """SELECT COUNT(*) FROM signals
-               WHERE date(timestamp) >= date(?)
-               AND (lower(timeframe) LIKE '%intraday%' OR lower(verdict) = 'buy')""",
-            (week_ago_str,)
-        )
-        row_week = cur.fetchone()
-        weekly_count = row_week[0] if row_week else 0
-        conn.close()
-
-        if daily_count >= max_daily:
-            return (
-                True,
-                f"SEBI Overtrading Safeguard: Daily limit reached ({daily_count}/{max_daily} intraday trades today). "
-                f"Trading halted to protect capital against churn."
-            )
-
-        if weekly_count >= max_weekly:
-            return (
-                True,
-                f"SEBI Overtrading Safeguard: Weekly limit reached ({weekly_count}/{max_weekly} intraday trades this week). "
-                f"Intraday trading paused until next week."
-            )
-
-        return (
-            False,
-            f"Within SEBI overtrading boundaries (Today: {daily_count}/{max_daily}, Week: {weekly_count}/{max_weekly})."
-        )
-    except Exception as e:
-        logger.warning(f"Error checking SEBI overtrading cap: {e}")
-        return False, "SEBI cap check passed (bypass on query error)."
+    from risk.hurdles import check_sebi_overtrading_cap as _shared_sebi_cap
+    return _shared_sebi_cap(
+        db_path=db_path,
+        horizon=horizon,
+        max_daily=max_daily,
+        max_weekly=max_weekly,
+    )
 
 
 def get_global_macro_and_market_regime() -> Dict[str, Any]:
