@@ -394,6 +394,66 @@ class TestPaperTradingEngine(unittest.TestCase):
         self.assertIn("Scan Expired Momentum", html)
         self.assertIn("Autonomous AI Momentum Rollover", html)
 
+    def test_16_cloud_db_preserved_on_code_deploy(self):
+        """Verify sync_cloud_database_if_needed preserves healthy DATA_DIR DB across code-only deploys."""
+        import sqlite3
+        import tempfile
+        import shutil
+        import json as _json
+        import paper_trading_engine as pte
+
+        tmp_root = tempfile.mkdtemp(prefix="cloud_sync_test_")
+        try:
+            seed_dir = os.path.join(tmp_root, "base")
+            vol_dir = os.path.join(tmp_root, "data")
+            os.makedirs(seed_dir, exist_ok=True)
+            os.makedirs(vol_dir, exist_ok=True)
+
+            seed_db = os.path.join(seed_dir, "signals.db")
+            vol_db = os.path.join(vol_dir, "signals.db")
+
+            # Seed DB has 1 marker trade; live cloud volume DB has 2 trades (e.g. from live cron)
+            with sqlite3.connect(seed_db) as cs:
+                cs.execute("CREATE TABLE signals (id INTEGER PRIMARY KEY)")
+                cs.execute("CREATE TABLE paper_trades (id INTEGER PRIMARY KEY, symbol TEXT)")
+                cs.execute("INSERT INTO paper_trades (id, symbol) VALUES (1, 'SEED_ONLY')")
+                cs.execute("CREATE TABLE filler (pad TEXT)")
+                cs.execute("INSERT INTO filler VALUES (?)", ("x" * 5000,))
+                cs.commit()
+
+            with sqlite3.connect(vol_db) as cv:
+                cv.execute("CREATE TABLE signals (id INTEGER PRIMARY KEY)")
+                cv.execute("CREATE TABLE paper_trades (id INTEGER PRIMARY KEY, symbol TEXT)")
+                cv.execute("INSERT INTO paper_trades (id, symbol) VALUES (1, 'CLOUD_LIVE_1'), (2, 'CLOUD_LIVE_2')")
+                cv.execute("CREATE TABLE filler (pad TEXT)")
+                cv.execute("INSERT INTO filler VALUES (?)", ("y" * 5000,))
+                cv.commit()
+
+            with open(os.path.join(seed_dir, "deployment_manifest.json"), "w", encoding="utf-8") as mf:
+                _json.dump({"signals_db_sha256": "new_sha_on_code_deploy"}, mf)
+
+            orig = (pte.BASE_DIR, pte.DATA_DIR, pte.DB_PATH, pte.base_db)
+            try:
+                pte.BASE_DIR, pte.DATA_DIR, pte.DB_PATH, pte.base_db = seed_dir, vol_dir, vol_db, seed_db
+                os.environ.pop("FORCE_CLOUD_DB_SYNC", None)
+                pte.sync_cloud_database_if_needed()
+
+                with sqlite3.connect(vol_db) as cv:
+                    syms = [r[0] for r in cv.execute("SELECT symbol FROM paper_trades ORDER BY id").fetchall()]
+                self.assertEqual(syms, ["CLOUD_LIVE_1", "CLOUD_LIVE_2"])
+
+                # When FORCE_CLOUD_DB_SYNC=1 is set explicitly, it syncs
+                os.environ["FORCE_CLOUD_DB_SYNC"] = "1"
+                pte.sync_cloud_database_if_needed()
+                with sqlite3.connect(vol_db) as cv:
+                    syms_forced = [r[0] for r in cv.execute("SELECT symbol FROM paper_trades ORDER BY id").fetchall()]
+                self.assertEqual(syms_forced, ["SEED_ONLY"])
+            finally:
+                os.environ.pop("FORCE_CLOUD_DB_SYNC", None)
+                pte.BASE_DIR, pte.DATA_DIR, pte.DB_PATH, pte.base_db = orig
+        finally:
+            shutil.rmtree(tmp_root, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

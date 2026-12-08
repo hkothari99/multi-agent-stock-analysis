@@ -235,52 +235,11 @@ def is_market_hours_ist() -> bool:
 
 def check_data_staleness(latest_candle_time: Optional[Any], max_delay_minutes: int = 20) -> Tuple[bool, int, str]:
     """
-    Checks if live data feed is stale during market hours.
-    Correctly recognizes today's daily trading candles (which yfinance timestamps at 00:00:00) as fresh.
+    Checks if live data feed is stale during market hours (delegates to risk.filters).
     Returns (is_stale, age_minutes, reason).
     """
-    if not is_market_hours_ist():
-        return False, 0, "Market closed. EOD / historical data is valid."
-
-    if latest_candle_time is None:
-        return True, 999, "No candle timestamp present in evidence bundle."
-
-    try:
-        ist = timezone(timedelta(hours=5, minutes=30))
-        now_ist = datetime.now(ist)
-
-        if hasattr(latest_candle_time, "to_pydatetime"):
-            c_time = latest_candle_time.to_pydatetime()
-        elif isinstance(latest_candle_time, datetime):
-            c_time = latest_candle_time
-        elif isinstance(latest_candle_time, str):
-            c_time = datetime.fromisoformat(latest_candle_time.replace("Z", "+00:00"))
-        else:
-            return False, 0, "Timestamp format unchecked."
-
-        # Convert candle time to IST
-        if c_time.tzinfo is None:
-            c_time = c_time.replace(tzinfo=ist)
-        else:
-            c_time = c_time.astimezone(ist)
-
-        # Check if candle is from today
-        if c_time.date() == now_ist.date():
-            # If it's a daily candle stamped at 00:00:00, it represents today's live session
-            if c_time.hour == 0 and c_time.minute == 0:
-                return False, 0, "Data is fresh (Today's live market session)."
-            # If intraday candle with specific timestamp, check delay in minutes
-            age_sec = (now_ist - c_time).total_seconds()
-            age_min = max(0, int(age_sec / 60))
-            if age_min > max_delay_minutes:
-                return True, age_min, f"Data is {age_min} minutes stale during active market hours (> {max_delay_minutes}m threshold)."
-            return False, age_min, f"Data is fresh ({age_min}m old)."
-        else:
-            # Candle is from a previous date during active market hours
-            days_old = (now_ist.date() - c_time.date()).days
-            return True, days_old * 1440, f"Data is {days_old} day(s) stale; today's market candle not yet received."
-    except Exception as e:
-        return False, 0, f"Staleness check skipped: {e}"
+    from risk.filters import check_data_staleness as _shared_staleness
+    return _shared_staleness(latest_candle_time, max_delay_minutes=max_delay_minutes)
 
 
 def check_earnings_blackout(

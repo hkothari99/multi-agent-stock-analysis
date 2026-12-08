@@ -1,0 +1,80 @@
+name: CI & Auto-Deploy
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run unit and integration test suites
+        env:
+          TESTING: "1"
+        run: |
+          python -m unittest \
+            tests/test_nse_institutional_deals.py \
+            tests/test_cloud_autonomous_scanner.py \
+            tests/test_portable_turso_db.py \
+            tests/test_paper_trading.py \
+            tests/test_system.py \
+            tests/test_tradingagents_suite.py \
+            tests/test_suite_v3.py \
+            tests/test_trading_memory.py \
+            tests/test_pre_trade_discipline_gate.py -v
+
+  deploy_embarko:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build and upload app.tar.gz to Embarko (if EMBARKO_API_KEY secret configured)
+        env:
+          EMBARKO_API_KEY: ${{ secrets.EMBARKO_API_KEY }}
+        run: |
+          if [ -z "$EMBARKO_API_KEY" ]; then
+            echo "EMBARKO_API_KEY secret not set; skipping automatic Embarko upload."
+            exit 0
+          fi
+          python - << 'EOF'
+          import os, sqlite3, requests
+          if not os.path.exists("signals.db"):
+              import paper_trading_engine
+              paper_trading_engine.init_paper_trading_db()
+          from create_embarko_tar import make_tarfile
+          make_tarfile()
+          hdrs = {
+              "Authorization": f"Bearer {os.environ['EMBARKO_API_KEY']}",
+              "X-App-Name": "hardik-quant-terminal",
+              "X-Agent-Name": "github-actions"
+          }
+          with open("app.tar.gz", "rb") as f:
+              r = requests.post("https://ship.embarko.ai/apps", headers=hdrs, files={"source": ("app.tar.gz", f, "application/gzip")}, timeout=90)
+          print("Embarko upload:", r.status_code, r.text[:300])
+          if r.status_code not in (200, 201, 202):
+              raise SystemExit(1)
+          EOF

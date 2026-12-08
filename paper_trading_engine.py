@@ -83,8 +83,9 @@ def safe_replace_db(source_db: str, target_db: str):
 
 def sync_cloud_database_if_needed():
     """
-    Ensure persistent DATA_DIR signals.db stays synchronized with deployed base_db
-    and automatically heals any corrupted SQLite pages using deployment_manifest.json SHA256.
+    Bootstraps DATA_DIR signals.db on initial deploy and heals corrupted SQLite pages
+    using base_db, while preserving active Cloud trade history across code-only deploys
+    unless FORCE_CLOUD_DB_SYNC=1 is explicitly set.
     Skipped automatically when remote shared Cloud DB (Turso libSQL) is active.
     """
     try:
@@ -97,6 +98,7 @@ def sync_cloud_database_if_needed():
     if os.path.abspath(DATA_DIR) == os.path.abspath(BASE_DIR) or not os.path.exists(base_db):
         return
 
+    force_sync = os.getenv("FORCE_CLOUD_DB_SYNC", "").strip() == "1"
     manifest_sha = None
     manifest_path = os.path.join(BASE_DIR, "deployment_manifest.json")
     if os.path.exists(manifest_path):
@@ -106,48 +108,28 @@ def sync_cloud_database_if_needed():
         except Exception:
             pass
 
-    should_sync = False
-    if not os.path.exists(DB_PATH) or os.path.getsize(DB_PATH) < 4096:
-        should_sync = True
-    else:
-        try:
-            with sqlite3.connect(DB_PATH, timeout=5.0) as conn_d:
-                cd = conn_d.cursor()
-                cd.execute("PRAGMA integrity_check")
-                res = cd.fetchone()
-                if not res or res[0] != "ok":
-                    should_sync = True
-                else:
-                    # Verify both signals and paper_trades tables respond cleanly
-                    cd.execute("SELECT COUNT(*) FROM signals")
-                    d_sig_cnt = cd.fetchone()[0]
-                    cd.execute("SELECT COUNT(*), MAX(id) FROM paper_trades WHERE symbol NOT LIKE 'TEST%'")
-                    d_cnt, d_max = cd.fetchone()
-
-                    stored_sha = None
-                    try:
-                        cd.execute("SELECT value FROM system_state WHERE key = 'deployed_manifest_sha256'")
-                        srow = cd.fetchone()
-                        stored_sha = srow[0] if srow else None
-                    except Exception:
-                        pass
-
-                    with sqlite3.connect(base_db, timeout=5.0) as conn_b:
-                        cb = conn_b.cursor()
-                        cb.execute("SELECT COUNT(*), MAX(id) FROM paper_trades WHERE symbol NOT LIKE 'TEST%'")
-                        b_cnt, b_max = cb.fetchone()
-
-                    if manifest_sha and manifest_sha != stored_sha:
-                        should_sync = True
-                        logger.info(f"New deployment snapshot detected (manifest SHA {manifest_sha[:12]} vs stored {str(stored_sha)[:12]}) -> Auto-syncing Cloud DB!")
-                    elif (b_cnt != d_cnt) or (b_max != d_max):
-                        should_sync = True
-                        logger.info(
-                            f"Cloud DB mismatch (Base: {b_cnt} trades, Max ID {b_max} vs Volume: {d_cnt} trades, Max ID {d_max}) -> Auto-syncing!"
-                        )
-        except Exception as check_err:
-            logger.warning(f"Error checking cloud DB sync condition: {check_err} -> forcing sync")
+    should_sync = force_sync
+    if not should_sync:
+        if not os.path.exists(DB_PATH) or os.path.getsize(DB_PATH) < 4096:
             should_sync = True
+        else:
+            try:
+                with sqlite3.connect(DB_PATH, timeout=5.0) as conn_d:
+                    cd = conn_d.cursor()
+                    cd.execute("PRAGMA integrity_check")
+                    res = cd.fetchone()
+                    if not res or res[0] != "ok":
+                        should_sync = True
+                    else:
+                        # Verify core tables are intact without overwriting active cloud trades
+                        cd.execute("SELECT COUNT(*) FROM signals")
+                        cd.fetchone()
+                        cd.execute("SELECT COUNT(*) FROM paper_trades")
+                        cd.fetchone()
+                        logger.info("Cloud DB healthy; preserving live DATA_DIR database across code deploy.")
+            except Exception as check_err:
+                logger.warning(f"Error checking cloud DB integrity: {check_err} -> forcing recovery sync")
+                should_sync = True
 
     if should_sync:
         try:
@@ -164,7 +146,7 @@ def sync_cloud_database_if_needed():
                         (manifest_sha, datetime.now(timezone.utc).isoformat())
                     )
                     conn_w.commit()
-            logger.info(f"Synchronized updated signals.db from {base_db} -> {DB_PATH}")
+            logger.info(f"Synchronized signals.db from {base_db} -> {DB_PATH} (force={force_sync})")
         except Exception as sync_err:
             logger.error(f"Could not sync signals.db to DATA_DIR: {sync_err}")
 
