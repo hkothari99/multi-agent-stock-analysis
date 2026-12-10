@@ -32,25 +32,16 @@ def _get_headers() -> Dict[str, str]:
 
 def fetch_live_fii_dii() -> Optional[Dict[str, Any]]:
     """
-    Attempts to fetch live FII/DII daily cash data directly from NSE India API.
+    Attempts to fetch live FII/DII daily cash data directly from NSE India API
+    using the shared Akamai CookieJar session manager.
     Returns structured dictionary or None if unreachable.
     """
     url = "https://www.nseindia.com/api/fiidiiTradeReact"
     try:
-        # First visit homepage to get cookie
-        req_home = urllib.request.Request("https://www.nseindia.com", headers=_get_headers())
-        with urllib.request.urlopen(req_home, timeout=5) as resp:
-            cookie = resp.headers.get("Set-Cookie", "")
-
-        headers = _get_headers()
-        if cookie:
-            headers["Cookie"] = cookie
-
-        req = urllib.request.Request(url, headers=headers)
-        with urllib.request.urlopen(req, timeout=5) as response:
-            if response.status == 200:
-                data = json.loads(response.read().decode("utf-8"))
-                return _parse_nse_fiidii(data)
+        from nse_market_feed import _NSE_SESSION
+        data = _NSE_SESSION.get_json(url, timeout=8)
+        if isinstance(data, list) and data:
+            return _parse_nse_fiidii(data)
     except Exception as e:
         logger.debug(f"NSE live FII/DII fetch error (using fallback): {e}")
 
@@ -59,22 +50,35 @@ def fetch_live_fii_dii() -> Optional[Dict[str, Any]]:
 
 def _parse_nse_fiidii(raw_list: list) -> Optional[Dict[str, Any]]:
     """Parses raw NSE API list response."""
+    if not isinstance(raw_list, list) or not raw_list:
+        return None
     fii_buy, fii_sell = 0.0, 0.0
     dii_buy, dii_sell = 0.0, 0.0
     date_str = datetime.now(IST).strftime("%d-%b-%Y")
+    matched = False
 
     for item in raw_list:
-        category = item.get("category", "").upper()
-        date_str = item.get("date", date_str)
-        buy = float(str(item.get("buyValue", 0.0)).replace(",", ""))
-        sell = float(str(item.get("sellValue", 0.0)).replace(",", ""))
-        
+        if not isinstance(item, dict):
+            continue
+        category = str(item.get("category", "")).upper()
+        date_str = str(item.get("date", date_str))
+        try:
+            buy = float(str(item.get("buyValue", 0.0)).replace(",", ""))
+            sell = float(str(item.get("sellValue", 0.0)).replace(",", ""))
+        except Exception:
+            continue
+
         if "FII" in category or "FPI" in category:
             fii_buy = buy
             fii_sell = sell
+            matched = True
         elif "DII" in category:
             dii_buy = buy
             dii_sell = sell
+            matched = True
+
+    if not matched:
+        return None
 
     fii_net = round(fii_buy - fii_sell, 2)
     dii_net = round(dii_buy - dii_sell, 2)
@@ -160,28 +164,39 @@ def get_fii_dii_summary(force_refresh: bool = False) -> Dict[str, Any]:
     """
     now_ts = time.time()
 
-    # Check cache first
+    # Check cache first (skip caching fallback for full 30m — use 90s retry window)
+    cached_payload = None
     if not force_refresh and os.path.exists(CACHE_FILE):
         try:
             with open(CACHE_FILE, "r", encoding="utf-8") as f:
                 cached = json.load(f)
-                if now_ts - cached.get("cached_at", 0) < CACHE_TTL_SECONDS:
-                    return cached.get("data", {})
+                cached_payload = cached.get("data", {})
+                ttl = 90 if cached_payload.get("source") != "NSE_LIVE" else CACHE_TTL_SECONDS
+                if now_ts - cached.get("cached_at", 0) < ttl:
+                    return cached_payload
         except Exception:
             pass
 
-    # Fetch live data or use fallback
+    # Fetch live data; preserve last known NSE_LIVE over synthetic fallback if available
     data = fetch_live_fii_dii()
     if not data:
+        if cached_payload and cached_payload.get("source") == "NSE_LIVE":
+            stale_live = dict(cached_payload)
+            stale_live["is_stale_fallback"] = True
+            return stale_live
         data = get_fallback_fii_dii()
+        data["is_stale_fallback"] = True
+    else:
+        data["is_stale_fallback"] = False
 
     sentiment_info = analyze_institutional_sentiment(data["fii_net_cr"], data["dii_net_cr"])
     data.update(sentiment_info)
 
-    # Save to cache
+    # Only persist full TTL cache when live data succeeds (retry fallback after 90s)
     try:
+        cache_ts = now_ts if data.get("source") == "NSE_LIVE" else (now_ts - CACHE_TTL_SECONDS + 90)
         with open(CACHE_FILE, "w", encoding="utf-8") as f:
-            json.dump({"cached_at": now_ts, "data": data}, f, indent=2)
+            json.dump({"cached_at": cache_ts, "data": data}, f, indent=2)
     except Exception as e:
         logger.warning(f"Failed to cache FII/DII data: {e}")
 

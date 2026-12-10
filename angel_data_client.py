@@ -260,6 +260,11 @@ _last_candle_call_ts: float = 0.0
 _CANDLE_CACHE: Dict[str, Dict[str, Any]] = {}
 _CANDLE_CACHE_TTL_DAY = 900      # 15 min cache for daily candles
 _CANDLE_CACHE_TTL_INTRA = 180    # 3 min cache for 15-min intraday candles
+_WS_LOCK = threading.Lock()
+_WS_LTP_CACHE: Dict[str, Dict[str, Any]] = {}
+_WS_INSTANCE: Any = None
+_WS_THREAD: Optional[threading.Thread] = None
+_WS_SUBSCRIBED_TOKENS: set = set()
 
 def get_angel_client() -> Optional[AngelOneReadOnlyMarketClient]:
     """Thread-safe singleton accessor for authenticated Angel One SmartAPI client."""
@@ -309,11 +314,26 @@ def get_realtime_batch_ohlc(symbols: List[str]) -> Dict[str, Dict[str, Any]]:
     if not clean_syms:
         return results
 
+    # Priority 0: Fresh SmartWebSocketV2 streaming ticks (< 15s old)
+    now_ts = time.time()
+    with _WS_LOCK:
+        for clean in list(clean_syms):
+            ws_tick = _WS_LTP_CACHE.get(clean)
+            if ws_tick and (now_ts - float(ws_tick.get("ts", 0.0))) < 15.0 and float(ws_tick.get("ltp") or 0.0) > 0:
+                entry = dict(ws_tick)
+                results[clean] = entry
+                for orig in clean_map[clean]:
+                    results[orig] = entry
+
+    rem_syms = [c for c in clean_syms if c not in results]
+    if not rem_syms:
+        return results
+
     client = get_angel_client()
     if client:
         try:
-            quotes = client.get_batch_quotes(clean_syms)
-            for clean in clean_syms:
+            quotes = client.get_batch_quotes(rem_syms)
+            for clean in rem_syms:
                 q = quotes.get(clean) or quotes.get(f"{clean}.NS")
                 if q and float(q.get("ltp") or 0.0) > 0:
                     ltp = float(q["ltp"])
@@ -567,3 +587,155 @@ def compute_intraday_vwap_and_orb(
     except Exception as e:
         logger.debug(f"Intraday VWAP/ORB calc error for {symbol}: {e}")
         return None
+
+
+def fetch_ohlcv_angel_first(
+    symbol: str,
+    days: int = 365,
+    interval: str = "ONE_DAY",
+    exchange: str = "NSE",
+    fallback_to_yahoo: bool = True,
+    force_refresh: bool = False,
+):
+    """
+    Canonical project-wide OHLCV DataFrame fetcher:
+      1. Primary: Angel One SmartAPI `getCandleData` (normalized Open/High/Low/Close/Volume)
+      2. Fallback (only if Angel One unavailable/empty): Yahoo Finance `yfinance`
+    Ensures every scanner, risk check, backtest, and monitor uses Angel One first.
+    """
+    import pandas as pd
+
+    df = get_angel_historical_df(
+        symbol,
+        days=days,
+        interval=interval,
+        exchange=exchange,
+        force_refresh=force_refresh,
+    )
+    if df is not None and not df.empty:
+        return df
+
+    if not fallback_to_yahoo or not symbol:
+        return None
+
+    yf_interval_map = {
+        "ONE_DAY": "1d",
+        "ONE_MINUTE": "1m",
+        "FIVE_MINUTE": "5m",
+        "FIFTEEN_MINUTE": "15m",
+        "ONE_HOUR": "1h",
+    }
+    yf_interval = yf_interval_map.get(interval, "1d")
+    period = "5d" if yf_interval in ("1m", "5m") else ("1mo" if yf_interval in ("15m", "1h") else ("2y" if days > 370 else ("1y" if days > 180 else ("6mo" if days > 90 else ("3mo" if days > 30 else "1mo")))))
+    try:
+        import yfinance as yf
+        t = yf.Ticker(symbol)
+        hist = t.history(period=period, interval=yf_interval)
+        if hist is not None and not hist.empty:
+            return hist
+    except Exception as e:
+        logger.debug(f"OHLCV Yahoo fallback error for {symbol}: {e}")
+    return None
+
+
+def start_live_tick_stream(symbols: List[str]) -> Dict[str, Any]:
+    """
+    Starts / updates background Angel One SmartWebSocketV2 live LTP stream
+    for open positions & watchlist symbols. Non-blocking and safe if offline.
+    """
+    global _WS_INSTANCE, _WS_THREAD
+    if not symbols:
+        return {"started": False, "reason": "no symbols"}
+
+    cli = get_angel_client()
+    if not cli or not cli.auth_token or not cli.feed_token:
+        return {"started": False, "reason": "Angel One session not authenticated"}
+
+    try:
+        import scrip_master
+        token_to_sym: Dict[str, str] = {}
+        for s in symbols:
+            clean = s.upper().replace(".NS", "").replace(".BO", "").replace("-EQ", "").strip()
+            tok = scrip_master.get_token_for_symbol(clean, "NSE")
+            if tok and clean:
+                token_to_sym[str(tok)] = clean
+
+        if not token_to_sym:
+            return {"started": False, "reason": "no tokens resolved"}
+
+        new_tokens = list(token_to_sym.keys())
+        with _WS_LOCK:
+            if _WS_INSTANCE is not None and _WS_THREAD is not None and _WS_THREAD.is_alive():
+                missing = [t for t in new_tokens if t not in _WS_SUBSCRIBED_TOKENS]
+                if missing:
+                    _WS_INSTANCE.subscribe("live_mon", 2, [{"exchangeType": 1, "tokens": missing}])
+                    _WS_SUBSCRIBED_TOKENS.update(missing)
+                return {"started": True, "subscribed": len(_WS_SUBSCRIBED_TOKENS), "mode": "updated"}
+
+            from SmartApi.smartWebSocketV2 import SmartWebSocketV2
+            sws = SmartWebSocketV2(cli.auth_token, cli.api_key, cli.client_code, cli.feed_token)
+
+            def _on_data(_wsapp, msg):
+                try:
+                    if not isinstance(msg, dict):
+                        return
+                    tok = str(msg.get("token") or "")
+                    sym = token_to_sym.get(tok)
+                    if not sym:
+                        return
+                    raw_ltp = float(msg.get("last_traded_price") or 0.0)
+                    ltp = raw_ltp / 100.0 if raw_ltp > 0 else 0.0
+                    if ltp <= 0:
+                        return
+                    close_p = float(msg.get("closed_price") or 0.0) / 100.0 or ltp
+                    chg_pct = round(((ltp - close_p) / close_p) * 100.0, 2) if close_p > 0 else 0.0
+                    with _WS_LOCK:
+                        _WS_LTP_CACHE[sym] = {
+                            "symbol": sym,
+                            "ltp": ltp,
+                            "open": (float(msg.get("open_price_of_the_day") or 0.0) / 100.0) or ltp,
+                            "high": (float(msg.get("high_price_of_the_day") or 0.0) / 100.0) or ltp,
+                            "low": (float(msg.get("low_price_of_the_day") or 0.0) / 100.0) or ltp,
+                            "close": close_p,
+                            "day_change_pct": chg_pct,
+                            "volume": int(msg.get("volume_trade_for_the_day") or 0),
+                            "ts": time.time(),
+                            "source": "ANGEL_ONE_WS",
+                        }
+                except Exception:
+                    pass
+
+            def _on_open(_wsapp):
+                try:
+                    sws.subscribe("live_mon", 2, [{"exchangeType": 1, "tokens": new_tokens}])
+                except Exception as exc:
+                    logger.debug(f"SmartWebSocketV2 subscribe warning: {exc}")
+
+            sws.on_open = _on_open
+            sws.on_data = _on_data
+            sws.on_error = lambda _ws, err: logger.debug(f"SmartWebSocketV2 error: {err}")
+            sws.on_close = lambda _ws: logger.debug("SmartWebSocketV2 closed.")
+
+            _WS_INSTANCE = sws
+            _WS_SUBSCRIBED_TOKENS.clear()
+            _WS_SUBSCRIBED_TOKENS.update(new_tokens)
+            _WS_THREAD = threading.Thread(target=sws.connect, daemon=True, name="angel-ws-v2")
+            _WS_THREAD.start()
+            return {"started": True, "subscribed": len(new_tokens), "mode": "connected"}
+    except Exception as e:
+        logger.debug(f"SmartWebSocketV2 unavailable: {e}")
+        return {"started": False, "reason": str(e)}
+
+
+def get_ws_stream_stats() -> Dict[str, Any]:
+    """Returns health & fresh tick count for Angel One SmartWebSocketV2 stream."""
+    now_ts = time.time()
+    with _WS_LOCK:
+        fresh = sum(1 for v in _WS_LTP_CACHE.values() if (now_ts - float(v.get("ts", 0.0))) < 30.0)
+        alive = bool(_WS_THREAD is not None and _WS_THREAD.is_alive())
+        return {
+            "ws_alive": alive,
+            "subscribed_tokens": len(_WS_SUBSCRIBED_TOKENS),
+            "cached_symbols": len(_WS_LTP_CACHE),
+            "fresh_ticks_30s": fresh,
+        }

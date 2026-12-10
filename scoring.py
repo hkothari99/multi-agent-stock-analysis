@@ -377,9 +377,16 @@ def evaluate_deterministic(evidence: Dict[str, Any]) -> Dict[str, Any]:
             if rvol >= 2.0 and day_range_pos >= 70:
                 strat_label = "High Momentum Breakout"
 
+            _live_breadth = 58.0
+            try:
+                from market_breadth import get_market_breadth_score
+                _b_res = get_market_breadth_score()
+                _live_breadth = float(_b_res.get("composite_score") or _b_res.get("pct_above_20_dma") or 58.0)
+            except Exception:
+                pass
             bayesian_edge = query_bayesian_edge(
                 strategy=strat_label,
-                market_breadth_pct=58.0,
+                market_breadth_pct=_live_breadth,
                 sector_quadrant=sec_quad,
                 symbol=sym
             )

@@ -24,10 +24,11 @@ IST = timezone(timedelta(hours=5, minutes=30))
 
 
 def is_market_day() -> bool:
-    """Check if today is a weekday (Mon-Fri). Uses market_calendar if available."""
+    """Check if today is an NSE trading day using official holiday calendar."""
     try:
-        from market_calendar import is_trading_day
-        return is_trading_day(datetime.now(IST).date())
+        from market_calendar import is_market_trading_day
+        is_td, _ = is_market_trading_day(datetime.now(IST))
+        return bool(is_td)
     except Exception:
         return datetime.now(IST).weekday() < 5  # Mon=0, Fri=4
 
@@ -48,15 +49,20 @@ def run_pipeline(dry_run: bool = False) -> dict:
         "errors": []
     }
 
-    # ── Step 0: IBD Market Regime & Exposure Engine ──────────────────────────
+    # ── Step 0: IBD Market Regime & Exposure Engine (Angel One Primary) ─────
     logger.info("[Step 0/4] Evaluating Nifty 50 IBD Market Regime & Exposure...")
+    nifty_df = None
+    regime = {}
     try:
         from market_regime_engine import default_regime_engine
-        import yfinance as yf
-        nifty_ticker = yf.Ticker("^NSEI")
-        nifty_df = nifty_ticker.history(period="1y")
-        if not nifty_df.empty:
+        from angel_data_client import fetch_ohlcv_angel_first
+        nifty_df = fetch_ohlcv_angel_first("^NSEI", days=365, interval="ONE_DAY")
+        if nifty_df is not None and not nifty_df.empty:
             regime = default_regime_engine.evaluate_comprehensive_regime(nifty_df)
+            if len(nifty_df) >= 2:
+                n_curr = float(nifty_df["Close"].iloc[-1])
+                n_prev = float(nifty_df["Close"].iloc[-2])
+                regime["nifty_day_change_pct"] = round(((n_curr - n_prev) / n_prev) * 100.0, 2) if n_prev > 0 else 0.0
             results["market_regime"] = regime
             reg_name = regime.get("regime", "UNKNOWN")
             tier_name = regime.get("distribution_days", {}).get("risk_tier", "NORMAL")
@@ -73,6 +79,18 @@ def run_pipeline(dry_run: bool = False) -> dict:
         logger.error(f"  FAIL: {err}")
         results["errors"].append(err)
 
+    # Load real open positions & circuit breaker status for Pre-Trade Discipline Gate
+    _live_open_positions = []
+    _cb_status = None
+    try:
+        from paper_trading_engine import get_paper_trading_summary
+        from signals_tracker import check_circuit_breaker
+        _live_open_positions = get_paper_trading_summary().get("open_trades", [])
+        _cb_tripped, _cb_reason = check_circuit_breaker()
+        _cb_status = {"is_tripped": bool(_cb_tripped), "in_cooldown": False, "reason": _cb_reason}
+    except Exception:
+        pass
+
     # ── Step 1: Bharat Trader RS Zero-Line Scan ──────────────────────────────
     logger.info("[Step 1/4] Running Bharat Trader RS Zero-Line scan...")
     try:
@@ -88,14 +106,19 @@ def run_pipeline(dry_run: bool = False) -> dict:
                 t1_p = float(sig.target_1 if sig else (entry_p * 1.10))
                 candidate = {
                     "symbol": pick.get("symbol", ""),
-                    "strategy_name": "Bharat Trader RS Zero-Line",
+                    "strategy": "Bharat Trader RS Zero-Line",
                     "horizon": "Swing (3-15 Days)",
                     "entry_price": entry_p,
                     "stop_loss": sl_p,
                     "target_1": t1_p,
                     "confidence": int(sig.confidence if sig else 8)
                 }
-                gate_eval = default_discipline_gate.evaluate_candidate(candidate)
+                gate_eval = default_discipline_gate.evaluate_candidate(
+                    candidate,
+                    open_positions=_live_open_positions,
+                    regime_status=regime or None,
+                    circuit_breaker_status=_cb_status,
+                )
                 pick["gate_status"] = gate_eval.get("decision", "REVIEW")
                 pick["gate_notes"] = gate_eval.get("violations", [])
                 evaluated_bt.append(pick)
@@ -109,29 +132,35 @@ def run_pipeline(dry_run: bool = False) -> dict:
         logger.error(f"  FAIL: {err}")
         results["errors"].append(err)
 
-    # ── Step 1.5: MTF ScanX Live Scan ────────────────────────────────────────
+    # ── Step 1.5: MTF ScanX Live Scan (Angel One Primary) ────────────────────
     logger.info("[Step 1.5/4] Running MTF ScanX live scan...")
     try:
-        import yfinance as _yf
+        import json
+        from angel_data_client import fetch_ohlcv_angel_first
         from strategies.mtf_swing_scanx_dhan import MTFSwingScanXDhanStrategy
         from scan_mtf_scanx_live import LARGE_CAP_UNIVERSE, compute_adx, STOCK_SECTOR_MAP
         from sector_gate import is_sector_in_uptrend
 
-        _nifty = _yf.Ticker("^NSEI").history(period="1y").dropna(subset=["Close"])
-        _nifty_ret_20d = (float(_nifty["Close"].iloc[-1]) / float(_nifty["Close"].iloc[-21]) - 1.0) * 100 if len(_nifty) > 21 else 0.0
+        _nifty = nifty_df if (nifty_df is not None and not nifty_df.empty) else fetch_ohlcv_angel_first("^NSEI", days=365, interval="ONE_DAY")
+        if _nifty is not None:
+            _nifty = _nifty.dropna(subset=["Close"])
+        _nifty_ret_20d = (float(_nifty["Close"].iloc[-1]) / float(_nifty["Close"].iloc[-21]) - 1.0) * 100 if (_nifty is not None and len(_nifty) > 21) else 0.0
         _strategy = MTFSwingScanXDhanStrategy()
         _mtf_picks = []
 
         for _sym in LARGE_CAP_UNIVERSE[:20]:  # Cap at 20 for speed during EOD run
             _csym = _sym.replace(".NS", "")
             try:
-                _df = _yf.Ticker(_sym).history(period="1y").dropna(subset=["Close"])
-                if _df.empty or len(_df) < 200:
+                _df = fetch_ohlcv_angel_first(_sym, days=365, interval="ONE_DAY")
+                if _df is None:
+                    continue
+                _df = _df.dropna(subset=["Close"])
+                if _df.empty or len(_df) < 50:
                     continue
                 _cmp = float(_df["Close"].iloc[-1])
                 _ema20 = float(_df["Close"].ewm(span=20, adjust=False).mean().iloc[-1])
                 _ema50 = float(_df["Close"].ewm(span=50, adjust=False).mean().iloc[-1])
-                _ema200 = float(_df["Close"].ewm(span=200, adjust=False).mean().iloc[-1])
+                _ema200 = float(_df["Close"].ewm(span=min(200, len(_df)), adjust=False).mean().iloc[-1])
                 _adx = compute_adx(_df, 14)
                 _ret20 = (_cmp / float(_df["Close"].iloc[-21]) - 1.0) * 100 if len(_df) > 21 else 0.0
                 _crs = _ret20 - _nifty_ret_20d
@@ -148,11 +177,29 @@ def run_pipeline(dry_run: bool = False) -> dict:
                 }
                 _sig = _strategy.evaluate(_eb)
                 if _sig.triggered:
-                    _mtf_picks.append({"symbol": _csym, "cmp": _cmp, "crs": _crs, "adx": _adx, "signal": _sig})
+                    _mtf_picks.append({"symbol": _csym, "cmp": _cmp, "crs": _crs, "adx": _adx, "sector": _sector or "Sector Leader", "signal": _sig})
             except Exception:
                 continue
 
         results["mtf_picks"] = _mtf_picks
+        # Persist latest_watchlist.json so gap_check.py has next-morning 09:20 levels
+        try:
+            wl_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "latest_watchlist.json")
+            wl_items = [
+                {
+                    "symbol": p["symbol"],
+                    "cmp": p["cmp"],
+                    "stop_loss": getattr(p["signal"], "stop_loss", round(p["cmp"] * 0.94, 2)),
+                    "target_1": getattr(p["signal"], "target_1", round(p["cmp"] * 1.08, 2)),
+                    "target_2": getattr(p["signal"], "target_2", round(p["cmp"] * 1.15, 2)),
+                    "sector": p.get("sector", "Sector Leader"),
+                }
+                for p in _mtf_picks
+            ]
+            with open(wl_path, "w", encoding="utf-8") as f_wl:
+                json.dump({"generated_at": datetime.now(IST).isoformat(), "watchlist": wl_items}, f_wl, indent=2)
+        except Exception:
+            pass
         logger.info(f"  -> {len(_mtf_picks)} MTF qualifying stocks found")
     except Exception as e:
         err = f"MTF scan error: {e}"
@@ -175,14 +222,19 @@ def run_pipeline(dry_run: bool = False) -> dict:
                 t1_p = float(pick.get("target_1") or (entry_p * 1.10))
                 candidate = {
                     "symbol": pick.get("symbol", ""),
-                    "strategy_name": pick.get("strategy_setup") or "Alpha Radar Momentum",
+                    "strategy": pick.get("strategy_setup") or "Alpha Radar Momentum",
                     "horizon": pick.get("horizon") or "Swing (3-15 Days)",
                     "entry_price": entry_p,
                     "stop_loss": sl_p,
                     "target_1": t1_p,
                     "confidence": int(pick.get("alpha_score", 70) / 10)
                 }
-                gate_eval = default_discipline_gate.evaluate_candidate(candidate)
+                gate_eval = default_discipline_gate.evaluate_candidate(
+                    candidate,
+                    open_positions=_live_open_positions,
+                    regime_status=regime or None,
+                    circuit_breaker_status=_cb_status,
+                )
                 pick["gate_status"] = gate_eval.get("decision", "REVIEW")
                 pick["gate_notes"] = gate_eval.get("violations", [])
                 evaluated_ar.append(pick)
@@ -213,8 +265,7 @@ def run_pipeline(dry_run: bool = False) -> dict:
     # ── Step 4: Telegram Digest ───────────────────────────────────────────────
     logger.info("[Step 4/4] Sending Telegram EOD digest...")
     try:
-        _send_telegram_digest(results, dry_run)
-        results["telegram_sent"] = not dry_run
+        results["telegram_sent"] = bool(_send_telegram_digest(results, dry_run))
     except Exception as e:
         err = f"Telegram digest error: {e}"
         logger.error(f"  FAIL: {err}")
@@ -229,7 +280,7 @@ def run_pipeline(dry_run: bool = False) -> dict:
     return results
 
 
-def _send_telegram_digest(results: dict, dry_run: bool = False) -> None:
+def _send_telegram_digest(results: dict, dry_run: bool = False) -> bool:
     """Format and send EOD Watchlist Alert to Telegram."""
     from telegram_alerts import format_watchlist_alert, send_telegram_message
     from paper_trading_engine import get_paper_trading_summary
@@ -294,13 +345,14 @@ def _send_telegram_digest(results: dict, dry_run: bool = False) -> None:
 
     if dry_run:
         logger.info(f"  [DRY RUN] Telegram message preview:\n{message}")
-        return
+        return False
 
     sent = send_telegram_message(message)
     if sent:
         logger.info("  -> Telegram watchlist alert sent successfully")
     else:
         logger.warning("  -> Telegram watchlist alert delivery failed")
+    return bool(sent)
 
 
 def run_daemon():

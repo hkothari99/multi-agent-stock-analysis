@@ -16,6 +16,7 @@ import tempfile
 import threading
 import html
 import hmac
+import traceback
 import urllib.parse
 import re
 from datetime import datetime, timezone, timedelta
@@ -1135,6 +1136,8 @@ def get_config():
         "confidence_threshold": CONFIDENCE_THRESHOLD,
         "shortlist_per_bucket": SHORTLIST_PER_BUCKET,
         "telegram_configured": has_telegram,
+        "auto_scan_active": auto_scan_active,
+        "auto_scan_interval_minutes": auto_scan_interval_minutes,
         "port": PORT
     })
 
@@ -1626,10 +1629,10 @@ PERFORMANCE_HTML = """<!DOCTYPE html>
             <td style="color: var(--green);">₹{{ "%.2f"|format(s.t1) }}</td>
             <td><strong>{{ s.confidence }}/10</strong></td>
             <td>
-              {% if s.status.startswith('HIT_') %}
-                <span class="status-pill status-hit">{{ s.status }}</span>
-              {% elif s.status == 'HIT_SL' %}
+              {% if s.status == 'HIT_SL' %}
                 <span class="status-pill status-sl">{{ s.status }}</span>
+              {% elif s.status.startswith('HIT_') %}
+                <span class="status-pill status-hit">{{ s.status }}</span>
               {% else %}
                 <span class="status-pill status-open">{{ s.status }}</span>
               {% endif %}
@@ -2141,9 +2144,10 @@ def login_route():
 
 @app.route("/logout", methods=["GET"])
 def logout_route():
-    """Clear session access cookie."""
+    """Clear session access cookies."""
     resp = make_response(redirect("/login"))
     resp.delete_cookie("quant_access_key")
+    resp.delete_cookie("quant_session_token")
     return resp
 
 
@@ -2449,7 +2453,7 @@ VECTOR_GRID_HTML = """<!DOCTYPE html>
       <div class="kpi-card">
         <div class="kpi-label">Optimal Sizing</div>
         <div class="kpi-value primary">
-          {% if sweep.best_parameters.half_kelly_pct %}{{ sweep.best_parameters.half_kelly_pct }}%{% else %}2.5%{% endif %}
+          {% if sweep.best_parameters.half_kelly_pct is not none %}{{ sweep.best_parameters.half_kelly_pct }}%{% else %}2.5%{% endif %}
         </div>
         <div class="kpi-sub">Half-Kelly Conservative</div>
       </div>
@@ -2557,13 +2561,14 @@ def vector_optimize_route():
     is_browser = ("text/html" in accept) and not (accept.strip() == "*/*")
     wants_html = (request.path == "/vector_grid") or (request.args.get("format") == "html") or (is_browser and request.args.get("format") != "json")
 
-    import yfinance as yf
+    from angel_data_client import fetch_ohlcv_angel_first
     from vector_grid_optimizer import VectorizedStrategySweeper, filter_dynamic_pairlist
 
+    period_days_map = {"6mo": 185, "1y": 370, "2y": 740, "5y": 1825}
+    days_lookback = period_days_map.get(period.lower(), 370)
     try:
-        t = yf.Ticker(ticker)
-        df = t.history(period=period)
-        if df.empty or len(df) < 40:
+        df = fetch_ohlcv_angel_first(ticker, days=days_lookback)
+        if df is None or df.empty or len(df) < 40:
             err_msg = f"Insufficient historical price data returned for {ticker} ({period}). Try selecting a 2-year or 5-year lookback period."
             if wants_html:
                 return render_template_string(
@@ -3211,10 +3216,9 @@ def paper_trades_route():
 
         return jsonify(clean_summary)
     except Exception as e:
-        import traceback
         err_msg = traceback.format_exc()
         logger.error(f"Error in paper_trades_route: {err_msg}")
-        return jsonify({"status": "error", "message": str(e), "traceback": err_msg}), 500
+        return jsonify({"status": "error", "message": "Failed to fetch paper trades summary."}), 500
 
 
 @app.route("/journey", methods=["GET"])
@@ -3290,7 +3294,8 @@ def api_data_health():
       Angel One SmartAPI (Primary OHLCV/15m/LTP) -> Screener.in -> NSE Official Feed -> Yahoo Fallback.
     """
     from data_sources import get_data_feed_telemetry
-    from angel_data_client import get_angel_client
+    from angel_data_client import get_angel_client, get_ws_stream_stats
+    from signals_tracker import check_circuit_breaker
 
     angel_ok = False
     try:
@@ -3298,6 +3303,9 @@ def api_data_health():
         angel_ok = bool(cli and getattr(cli, "is_authenticated", False))
     except Exception:
         angel_ok = False
+
+    ws_stats = get_ws_stream_stats()
+    cb_tripped, cb_reason = check_circuit_breaker()
 
     telemetry = get_data_feed_telemetry()
     primary_hits = (
@@ -3315,6 +3323,9 @@ def api_data_health():
         "status": "ok",
         "primary_engine": "ANGEL_ONE_SMARTAPI + SCREENER_IN + NSE_OFFICIAL" if angel_ok else "YFINANCE_FALLBACK",
         "angel_smartapi_authenticated": angel_ok,
+        "ws_stream": ws_stats,
+        "circuit_breaker_tripped": bool(cb_tripped),
+        "circuit_breaker_reason": cb_reason or "",
         "yahoo_independence_pct": independence_pct,
         "telemetry": telemetry,
     })
@@ -3437,10 +3448,9 @@ def admin_sync_db_route():
             })
         return jsonify({"status": "error", "message": f"base_db not found at {base_db}"}), 404
     except Exception as e:
-        import traceback
         err_msg = traceback.format_exc()
         logger.error(f"Error in admin_sync_db_route: {err_msg}")
-        return jsonify({"status": "error", "message": str(e), "traceback": err_msg}), 500
+        return jsonify({"status": "error", "message": "Database sync operation failed."}), 500
 
 
 @app.route("/api/alpha_radar", methods=["GET"])
@@ -3490,15 +3500,11 @@ def chart_data_route(symbol: str):
     """
     sym = symbol.upper().replace(".NS", "").replace(".BO", "").strip()
     try:
-        import yfinance as yf
         import pandas as pd
-        ticker = yf.Ticker(f"{sym}.NS")
-        df = ticker.history(period="6mo", interval="1d")
-        if df.empty:
-            ticker = yf.Ticker(f"{sym}.BO")
-            df = ticker.history(period="6mo", interval="1d")
+        from angel_data_client import fetch_ohlcv_angel_first
+        df = fetch_ohlcv_angel_first(sym, days=185, interval="ONE_DAY")
 
-        if df.empty:
+        if df is None or df.empty:
             return jsonify({"status": "error", "message": f"No historical data for {sym}"}), 404
 
         df = df.reset_index()
@@ -3510,8 +3516,9 @@ def chart_data_route(symbol: str):
         ema20_data = []
         volume_data = []
 
+        date_col = "Date" if "Date" in df.columns else ("Datetime" if "Datetime" in df.columns else df.columns[0])
         for _, row in df.iterrows():
-            date_str = str(row["Date"])[:10]
+            date_str = str(row[date_col])[:10]
             c_open = round(float(row["Open"]), 2)
             c_high = round(float(row["High"]), 2)
             c_low = round(float(row["Low"]), 2)
@@ -4597,17 +4604,6 @@ def _dispatch_market_bells_if_due(now_ist: datetime, today_str: str) -> None:
                 "Happy profitable trading today! 📈🚀"
             )
             market_bell_notified_date = f"{today_str}_open"
-    elif (10 <= now_ist.hour <= 15) and (now_ist.hour != last_hourly_pulse_hour):
-        if claim_daily_event_once(f"{today_str}_pulse_{now_ist.hour}"):
-            send_telegram_message(
-                f"⚡ <b>HOURLY MARKET PULSE ({now_ist.strftime('%H:%M')} IST)</b>\n\n"
-                f"• Status: Autonomous Scanning Active (Every {auto_scan_interval_minutes}m)\n"
-                f"• Data Feed: Angel One SmartAPI (Official NSE Cash)\n"
-                f"• Universe: {universe_total:,} Equities · {strat_total} Strategies evaluated\n"
-                f"• Open Positions: Live Target & Stop-Loss tracking active\n\n"
-                f"<i>Terminal is running smoothly in background. Standing by for breakouts.</i>"
-            )
-        last_hourly_pulse_hour = now_ist.hour
     elif now_ist.hour == 15 and 25 <= now_ist.minute <= 45:
         if market_bell_notified_date != f"{today_str}_close" and claim_daily_event_once(f"{today_str}_close_bell"):
             send_telegram_message(
@@ -4625,6 +4621,17 @@ def _dispatch_market_bells_if_due(now_ist: datetime, today_str: str) -> None:
             except Exception as e_p:
                 logger.warning(f"Error dispatching daily paper report: {e_p}")
             market_bell_notified_date = f"{today_str}_close"
+    elif ((10 <= now_ist.hour <= 14) or (now_ist.hour == 15 and now_ist.minute < 25)) and (now_ist.hour != last_hourly_pulse_hour):
+        if claim_daily_event_once(f"{today_str}_pulse_{now_ist.hour}"):
+            send_telegram_message(
+                f"⚡ <b>HOURLY MARKET PULSE ({now_ist.strftime('%H:%M')} IST)</b>\n\n"
+                f"• Status: Autonomous Scanning Active (Every {auto_scan_interval_minutes}m)\n"
+                f"• Data Feed: Angel One SmartAPI (Official NSE Cash)\n"
+                f"• Universe: {universe_total:,} Equities · {strat_total} Strategies evaluated\n"
+                f"• Open Positions: Live Target & Stop-Loss tracking active\n\n"
+                f"<i>Terminal is running smoothly in background. Standing by for breakouts.</i>"
+            )
+        last_hourly_pulse_hour = now_ist.hour
 
 
 def run_open_positions_monitor(today_str: Optional[str] = None) -> Dict[str, Any]:
@@ -4839,6 +4846,10 @@ def cron_monitor_endpoint():
     """Lightweight HTTP Cron monitor for open T1/T2/SL checks and closing bell digest."""
     if not _is_authorized_cron_request():
         return jsonify({"error": "Unauthorized"}), 401
+    from core.cluster_coordination import acquire_scanner_lease
+    lease = acquire_scanner_lease(ttl_seconds=max(240, auto_scan_interval_minutes * 90))
+    if not lease.get("acquired", True):
+        return jsonify({"status": "skipped", "reason": lease.get("reason"), "leader": lease.get("leader_id")})
     now_ist = datetime.now(IST)
     today_str = now_ist.strftime("%Y-%m-%d")
     from market_calendar import is_market_trading_day
@@ -4889,8 +4900,10 @@ def toggle_auto_scan():
         auto_scan_active = bool(desired)
 
     if auto_scan_active:
-        t = threading.Thread(target=auto_scanner_worker, daemon=True)
-        t.start()
+        already_running = any(th.name == "AutoScannerWorker" and th.is_alive() for th in threading.enumerate())
+        if not already_running:
+            t = threading.Thread(target=auto_scanner_worker, daemon=True, name="AutoScannerWorker")
+            t.start()
 
     return jsonify({"auto_scan_active": auto_scan_active, "interval_minutes": auto_scan_interval_minutes})
 
@@ -4999,10 +5012,13 @@ def process_telegram_incoming_message(text: str, sender_chat_id: str = "default"
             f"<i>Zero real rupees at risk. Monitored live in 30-day forward trial.</i>"
         )
 
-    # Action 0C: Pending Confirmation Handling ('yes' / 'no')
+    # Action 0C: Pending Confirmation Handling ('yes' / 'no') with 5-min TTL
     if sender_chat_id in PENDING_CONFIRMATIONS:
         pending = PENDING_CONFIRMATIONS.pop(sender_chat_id)
-        if t in ("yes", "y", "confirm", "ok", "sure", "ha", "haa", "done"):
+        created_at = pending.get("created_at")
+        if created_at is not None and (time.time() - float(created_at)) > 300.0:
+            pass
+        elif t in ("yes", "y", "confirm", "ok", "sure", "ha", "haa", "done"):
             p_sym = pending["symbol"]
             p_price = pending["price"]
             tid = log_user_trade(p_sym, p_price, quantity=1, notes="Telegram confirmed bet")
@@ -5134,7 +5150,8 @@ def process_telegram_incoming_message(text: str, sender_chat_id: str = "default"
         if not explicit_symbol_mentioned:
             PENDING_CONFIRMATIONS[sender_chat_id] = {
                 "symbol": clean_sym,
-                "price": price
+                "price": price,
+                "created_at": time.time(),
             }
             return (
                 f"⚠️ <b>TRADE ENTRY CONFIRMATION REQUIRED:</b>\n\n"
@@ -5429,7 +5446,7 @@ def _format_nse_volume_gainers_telegram(min_mult: float = 2.0) -> str:
         lines.append("<i>💡 High volume expansion + positive momentum signals institutional accumulation.</i>")
         return "\n".join(lines)
     except Exception as e:
-        return f"⚠️ Error fetching NSE volume gainers: {e}"
+        return f"⚠️ Error fetching NSE volume gainers: {html.escape(str(e))}"
 
 
 @app.route("/telegram/webhook", methods=["POST"])
@@ -5522,6 +5539,17 @@ def start_background_daemons():
                 t_tg = threading.Thread(target=telegram_listener_worker, daemon=True, name="TelegramListenerWorker")
                 t_tg.start()
                 logger.info("Interactive Telegram listener daemon started.")
+            try:
+                if os.getenv("ANGEL_API_KEY") and os.getenv("ANGEL_CLIENT_CODE"):
+                    from paper_trading_engine import get_db_connection as _get_pt_conn
+                    from angel_data_client import start_live_tick_stream
+                    _c = _get_pt_conn()
+                    _open_syms = [r[0] for r in _c.execute("SELECT DISTINCT symbol FROM paper_trades WHERE status = 'OPEN'").fetchall()]
+                    _c.close()
+                    if _open_syms:
+                        start_live_tick_stream(_open_syms[:40])
+            except Exception as _ws_err:
+                logger.debug(f"SmartWebSocketV2 startup deferred: {_ws_err}")
             _daemons_started = True
 
 # Start background daemons on application launch (skip during unit test discovery)

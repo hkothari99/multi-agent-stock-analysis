@@ -11,6 +11,7 @@ Supports:
 import os
 import sys
 import json
+import html
 import logging
 import urllib.request
 from datetime import datetime, timezone, timedelta
@@ -79,7 +80,8 @@ def send_telegram_message(html_text: str, dry_run: bool = False) -> bool:
                 logger.error(f"[Telegram] Delivery failed: {data}")
                 return False
     except Exception as e:
-        logger.error(f"[Telegram] Network error sending alert: {e}")
+        safe_err = str(e).replace(bot_token, "***") if bot_token else str(e)
+        logger.error(f"[Telegram] Network error sending alert: {safe_err}")
         return False
 
 
@@ -105,7 +107,7 @@ def format_watchlist_alert(
         regime_name = market_regime.get("regime", "CONFIRMED_UPTREND")
         nifty_chg = f"{market_regime.get('nifty_day_change_pct', 0.0):+.2f}%"
 
-    lines.append(f"<b>Market:</b> {regime_name} | Nifty: <b>{nifty_chg}</b>\n")
+    lines.append(f"<b>Market:</b> {html.escape(str(regime_name))} | Nifty: <b>{nifty_chg}</b>\n")
 
     if not signals:
         lines.append("🔔 <b>0 Signals Found Today</b>")
@@ -114,7 +116,7 @@ def format_watchlist_alert(
         lines.append(f"🔔 <b>{len(signals)} Signals Found (Top Priority):</b>\n")
 
         for idx, s in enumerate(signals[:5], 1):
-            sym = s.get("symbol", "UNKNOWN")
+            sym = html.escape(str(s.get("symbol", "UNKNOWN")))
             cmp = float(s.get("cmp", 0.0))
             entry_low = round(cmp * 0.998, 1)
             entry_high = round(cmp * 1.006, 1)
@@ -128,7 +130,7 @@ def format_watchlist_alert(
 
             adx = float(s.get("adx", 25.0))
             crs = float(s.get("crs", 5.0))
-            sector = s.get("sector", "Sector Leader")
+            sector = html.escape(str(s.get("sector", "Sector Leader")))
             base_status = "✅ Fresh Breakout" if not s.get("late_entry_warning", False) else "⚠️ Extended Base"
 
             # Position sizing for ₹20,000 account (Max ₹400 risk = 2% risk cap)
@@ -177,7 +179,7 @@ def format_gap_check_alert(
     lines = [
         f"✅ <b>MARKET OPEN CHECK — {date_str}</b>",
         "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━",
-        f"Nifty 50 Open: <b>{nifty_open_pct:+.2f}%</b> (CMP: ₹{nifty_cmp:,.1f})",
+        f"Nifty 50 Open: <b>{nifty_open_pct:+.2f}%</b> (Level: {nifty_cmp:,.1f})",
         f"India VIX: <b>{vix:.1f}</b> ({'Normal / Safe' if vix < 18 else 'High Volatility ⚠️'})",
         "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
     ]

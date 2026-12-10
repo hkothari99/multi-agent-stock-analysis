@@ -60,10 +60,15 @@ def get_ist_timestamp() -> str:
     return ist.strftime("%Y-%m-%d %H:%M:%S IST")
 
 
+def get_db_path() -> str:
+    """Returns dynamically configured database path (allows isolated test DB via SIGNALS_DB_PATH)."""
+    return os.getenv("SIGNALS_DB_PATH") or DB_PATH
+
+
 def get_db_connection():
     """Connect to unified database (Turso Cloud libSQL or local WAL SQLite)."""
     from core.db_adapter import get_signals_connection
-    return get_signals_connection(DB_PATH, timeout=30.0)
+    return get_signals_connection(get_db_path(), timeout=30.0)
 
 
 def init_trade_lifecycle_tables():
@@ -385,47 +390,65 @@ class TradeLifecycleManager:
         holding_days: int,
         slippage_pct: float = 0.25
     ) -> Dict[str, Any]:
-        """Calculates exact Dhan/NSE friction and marks trade CLOSED."""
+        """Calculates exact Dhan/NSE friction (including any T1 50% partial exit) and marks trade CLOSED."""
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM trade_lifecycle WHERE trade_id = ?", (trade_id,))
+        cursor.execute(
+            "SELECT symbol, strategy_name, horizon, stage, planned_entry, executed_entry, "
+            "shares_initial, shares_remaining, metadata_json FROM trade_lifecycle WHERE trade_id = ?",
+            (trade_id,)
+        )
         row = cursor.fetchone()
-        
-        executed_entry = row[9] or row[8]
-        shares_initial = row[16]
-        horizon = row[3]
-        strategy_name = row[2]
-        symbol = row[1]
+        symbol, strategy_name, horizon, stage, req_entry, exec_entry, shares_initial, shares_remaining, meta_raw = row
+        executed_entry = float(exec_entry or req_entry)
+        shares_initial = int(shares_initial or 0)
+        shares_remaining = int(shares_remaining if shares_remaining is not None else shares_initial)
 
-        # Apply exit slippage
+        # Apply exit slippage on remaining runner shares
         executed_exit = round(raw_exit_price * (1.0 - (slippage_pct / 100.0)), 2)
         exit_date = get_ist_timestamp()
 
-        # Dhan / NSE Statutory friction calculation
+        t1_price = None
+        if meta_raw:
+            try:
+                t1_price = json.loads(meta_raw).get("t1_price")
+            except Exception:
+                t1_price = None
+
         buy_val = executed_entry * shares_initial
-        sell_val = executed_exit * shares_initial
+        if stage == TradeStage.PARTIAL_EXIT.value and t1_price is not None and 0 < shares_remaining < shares_initial:
+            partial_shares = shares_initial - shares_remaining
+            sell_val = (float(t1_price) * partial_shares) + (executed_exit * shares_remaining)
+        else:
+            sell_val = executed_exit * shares_initial
         turnover = buy_val + sell_val
 
-        # Statutory breakdown
-        stt = turnover * 0.0010  # 0.1% buy + 0.1% sell for delivery
+        # Statutory breakdown (intraday vs delivery)
+        is_intraday = "intraday" in str(horizon or "").lower()
+        if is_intraday:
+            stt = sell_val * 0.00025
+            dp_fee = 0.0
+        else:
+            stt = turnover * 0.0010  # 0.1% buy + 0.1% sell for delivery
+            dp_fee = 14.75  # Flat ₹14.75 Dhan / CDSL fee on sell
         exch_charges = turnover * 0.0000345
         gst = exch_charges * 0.18
         sebi_charges = turnover * 0.000001
-        stamp_duty = buy_val * 0.00015
-        dp_fee = 14.75  # Flat ₹14.75 Dhan / CDSL fee on sell
+        stamp_duty = buy_val * (0.00003 if is_intraday else 0.00015)
         total_friction = round(stt + exch_charges + gst + sebi_charges + stamp_duty + dp_fee, 2)
 
-        gross_pnl = round((executed_exit - executed_entry) * shares_initial, 2)
-        gross_return_pct = round(((executed_exit - executed_entry) / executed_entry) * 100.0, 2)
+        gross_pnl = round(sell_val - buy_val, 2)
+        gross_return_pct = round((gross_pnl / max(buy_val, 1.0)) * 100.0, 2)
 
-        # STCG tax (20% under Section 111A) on positive gains after friction
+        # STCG tax (20% delivery / 30% intraday) on positive gains after friction
+        tax_rate = 0.30 if is_intraday else 0.20
         net_before_tax = gross_pnl - total_friction
-        tax_inr = round(max(0.0, net_before_tax) * 0.20, 2)
+        tax_inr = round(max(0.0, net_before_tax) * tax_rate, 2)
         net_pnl = round(net_before_tax - tax_inr, 2)
         net_return_pct = round((net_pnl / max(buy_val, 1.0)) * 100.0, 2)
 
         cursor.execute("""
             UPDATE trade_lifecycle
-            SET stage = ?, exit_price = ?, exit_date = ?, exit_reason = ?,
+            SET stage = ?, exit_price = ?, exit_date = ?, exit_reason = ?, shares_remaining = 0,
                 gross_pnl_inr = ?, gross_return_pct = ?, statutory_friction_inr = ?,
                 net_pnl_inr = ?, net_return_pct = ?, holding_days = ?
             WHERE trade_id = ?

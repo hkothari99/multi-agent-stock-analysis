@@ -218,9 +218,9 @@ def update_open_signals(live_prices: Dict[str, float]) -> Tuple[int, List[Dict[s
             exit_price = current
 
         if new_status:
-            # Net PnL accounting for 0.1% friction on entry + exit
+            # Net PnL accounting for roundtrip friction (TRANSACTION_FRICTION_PCT = 0.20% roundtrip)
             gross_pnl = ((exit_price - entry) / entry) * 100.0
-            net_pnl = round(gross_pnl - (TRANSACTION_FRICTION_PCT * 2), 2)
+            net_pnl = round(gross_pnl - TRANSACTION_FRICTION_PCT, 2)
             exit_time = now.isoformat()
 
             cursor.execute("""
@@ -550,7 +550,17 @@ def check_circuit_breaker() -> Tuple[bool, str]:
     if len(recent) >= 3:
         all_losses = all(r[0] == 'HIT_SL' or (r[1] is not None and r[1] < 0) for r in recent)
         if all_losses:
-            trip_circuit_breaker("3 consecutive stop-loss hits detected.")
+            reason_msg = "3 consecutive stop-loss hits detected."
+            trip_circuit_breaker(reason_msg)
+            try:
+                from telegram_alerts import send_telegram_message
+                send_telegram_message(
+                    "🚨 <b>CIRCUIT BREAKER TRIPPED</b>\n"
+                    f"Reason: {reason_msg}\n"
+                    "New trades paused automatically to protect capital."
+                )
+            except Exception:
+                pass
             return True, "Circuit breaker TRIPPED: 3 consecutive losses recorded. Scanner auto-paused to protect capital."
 
     return False, "Circuit breaker normal."
@@ -609,8 +619,7 @@ def reset_circuit_breaker() -> str:
 
 
 def backup_databases() -> Tuple[bool, str]:
-    """Safely backs up signals.db and audit.db to backup files."""
-    import shutil
+    """Safely backs up signals.db and audit.db using SQLite Online Backup (WAL-safe)."""
     try:
         active_db = get_signals_db_path()
         base_dir = os.path.dirname(active_db)
@@ -618,10 +627,11 @@ def backup_databases() -> Tuple[bool, str]:
         audit_db = os.path.join(base_dir, "audit.db")
         audit_backup = os.path.join(base_dir, "audit_backup.db")
 
-        if os.path.exists(active_db):
-            shutil.copy2(active_db, sig_backup)
-        if os.path.exists(audit_db):
-            shutil.copy2(audit_db, audit_backup)
+        for src_p, dst_p in ((active_db, sig_backup), (audit_db, audit_backup)):
+            if os.path.exists(src_p):
+                with sqlite3.connect(src_p, timeout=15.0) as src_conn:
+                    with sqlite3.connect(dst_p, timeout=15.0) as dst_conn:
+                        src_conn.backup(dst_conn)
 
         ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
         return True, f"Databases successfully backed up at {ts}."
@@ -649,13 +659,12 @@ def record_trade_reflection(
     ts = datetime.now(timezone.utc).isoformat()
     clean_sym = symbol.upper().replace(".NS", "").replace(".BO", "").strip()
 
-    # Benchmark calibration: NIFTY 50 return
+    # Benchmark calibration: NIFTY 50 return (Angel One AMXIDX first, Yahoo fallback)
     if nifty_benchmark_pct is None:
         try:
-            import yfinance as yf
-            t_nifty = yf.Ticker("^NSEI")
-            hist = t_nifty.history(period="5d")
-            if not hist.empty and len(hist) >= 2:
+            from angel_data_client import fetch_ohlcv_angel_first
+            hist = fetch_ohlcv_angel_first("^NSEI", days=10, interval="ONE_DAY")
+            if hist is not None and not hist.empty and len(hist) >= 2:
                 close_curr = float(hist["Close"].iloc[-1])
                 close_prev = float(hist["Close"].iloc[-2])
                 nifty_benchmark_pct = round(((close_curr - close_prev) / close_prev) * 100.0, 2)

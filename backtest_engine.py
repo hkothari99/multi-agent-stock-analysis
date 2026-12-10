@@ -197,13 +197,38 @@ class StrategyBacktestRunner:
         df['MACD_Signal'] = df['MACD'].ewm(span=9, adjust=False).mean()
         df['MACD_Hist'] = df['MACD'] - df['MACD_Signal']
 
-        # SuperTrend (10, 3)
+        # SuperTrend (10, 3) with stateful band clamping & True Range ATR
         try:
             hl2 = (df['High'] + df['Low']) / 2.0
-            atr10 = df['Close'].diff().abs().rolling(window=10).mean().fillna(1.0)
-            upperband = hl2 + (3.0 * atr10)
-            lowerband = hl2 - (3.0 * atr10)
-            df['SuperTrend_Direction'] = np.where(df['Close'] >= upperband.shift(1), 1, np.where(df['Close'] <= lowerband.shift(1), -1, 1))
+            prev_c = df['Close'].shift(1)
+            tr10 = pd.concat([
+                (df['High'] - df['Low']),
+                (df['High'] - prev_c).abs(),
+                (df['Low'] - prev_c).abs()
+            ], axis=1).max(axis=1)
+            atr10 = tr10.rolling(window=10).mean().bfill().fillna(1.0)
+            basic_ub = (hl2 + (3.0 * atr10)).to_numpy(dtype=float)
+            basic_lb = (hl2 - (3.0 * atr10)).to_numpy(dtype=float)
+            close_arr = df['Close'].to_numpy(dtype=float)
+            n_bars = len(close_arr)
+            final_ub = basic_ub.copy()
+            final_lb = basic_lb.copy()
+            st_dir = np.ones(n_bars, dtype=int)
+            for idx_st in range(1, n_bars):
+                if basic_ub[idx_st] < final_ub[idx_st - 1] or close_arr[idx_st - 1] > final_ub[idx_st - 1]:
+                    final_ub[idx_st] = basic_ub[idx_st]
+                else:
+                    final_ub[idx_st] = final_ub[idx_st - 1]
+                if basic_lb[idx_st] > final_lb[idx_st - 1] or close_arr[idx_st - 1] < final_lb[idx_st - 1]:
+                    final_lb[idx_st] = basic_lb[idx_st]
+                else:
+                    final_lb[idx_st] = final_lb[idx_st - 1]
+                prev_dir = st_dir[idx_st - 1]
+                if prev_dir == 1:
+                    st_dir[idx_st] = -1 if close_arr[idx_st] < final_lb[idx_st] else 1
+                else:
+                    st_dir[idx_st] = 1 if close_arr[idx_st] > final_ub[idx_st] else -1
+            df['SuperTrend_Direction'] = st_dir
         except Exception:
             df['SuperTrend_Direction'] = 1
 
@@ -371,31 +396,35 @@ class StrategyBacktestRunner:
         if len(df) < 25:
             return self._empty_result("5m Intraday ORB + 25EMA", "Intraday")
 
-        for i in range(20, len(df)):
+        for i in range(20, len(df) - 1):
             row = df.iloc[i]
+            next_row = df.iloc[i + 1]
             rvol = row.get('RVOL', 1.0)
             day_range = max(row['High'] - row['Low'], row['Close'] * 0.01)
             day_range_pos = ((row['Close'] - row['Low']) / day_range) * 100.0 if day_range > 0 else 50.0
-            day_chg = ((row['Close'] - row['Open']) / row['Open']) * 100.0
+            day_chg = ((row['Close'] - row['Open']) / row['Open']) * 100.0 if row['Open'] > 0 else 0.0
 
             if rvol >= 1.3 and day_range_pos >= 65.0 and day_chg > 0.5:
-                entry_price = float(row['Close'])
+                # Signal on close of bar i -> enter at open of next session bar i+1 (zero lookahead)
+                entry_price = float(next_row['Open'])
+                if entry_price <= 0:
+                    continue
                 sl_price = round(entry_price * 0.992, 2)   # -0.8% stop
                 t1_price = round(entry_price * 1.015, 2)  # +1.5% target
 
                 # Confidence (7 to 9)
                 conf = 7 + (1 if rvol >= 2.0 else 0) + (1 if day_range_pos >= 80 else 0)
 
-                # Intraday simulation using day's High/Low
-                if row['High'] >= t1_price:
+                # Next-session intraday simulation using next_row High/Low
+                if next_row['High'] >= t1_price:
                     outcome = "HIT_T1"
                     exit_price = t1_price
-                elif row['Low'] <= sl_price:
+                elif next_row['Low'] <= sl_price:
                     outcome = "HIT_SL"
                     exit_price = sl_price
                 else:
                     outcome = "EXPIRED"
-                    exit_price = round(row['Close'] * 0.998, 2)  # EOD close with slight friction
+                    exit_price = round(float(next_row['Close']) * 0.998, 2)  # EOD close with slight friction
 
                 gross_pct = ((exit_price - entry_price) / entry_price) * 100.0
                 shares = max(1, math.floor(capital_per_trade / entry_price))
@@ -410,8 +439,8 @@ class StrategyBacktestRunner:
                 net_return_pct = round((net_in_hand_inr / position_val) * 100.0, 2)
 
                 trades.append({
-                    "entry_date": str(df.index[i]),
-                    "exit_date": str(df.index[i]),
+                    "entry_date": str(df.index[i + 1]),
+                    "exit_date": str(df.index[i + 1]),
                     "entry_price": entry_price,
                     "exit_price": round(exit_price, 2),
                     "outcome": outcome,
@@ -2970,9 +2999,10 @@ class StrategyBacktestRunner:
                         exit_idx = j; break
                 exit_price = round(float(df['Close'].iloc[exit_idx]) * (1.0 - SLIPPAGE_SWING_PCT / 100.0), 2)
                 gross_pct = round(((exit_price - entry) / entry) * 100.0, 2)
-                tax = abs(gross_pct) * (SWING_STCG_TAX_PCT / 100.0) if gross_pct > 0 else 0.0
-                stt = (SLIPPAGE_SWING_PCT / 100.0) * 2 * 100.0
-                net_return_pct = round(gross_pct - tax - stt - (FLAT_DP_FEE_INR / capital_per_trade * 100.0), 2)
+                stt = 0.20  # 0.10% buy + 0.10% sell statutory delivery STT
+                pre_tax_pct = gross_pct - stt - (FLAT_DP_FEE_INR / capital_per_trade * 100.0)
+                tax = pre_tax_pct * (SWING_STCG_TAX_PCT / 100.0) if pre_tax_pct > 0 else 0.0
+                net_return_pct = round(pre_tax_pct - tax, 2)
                 outcome = "WIN" if net_return_pct > 0 else "LOSS"
                 trades.append({"outcome": outcome, "confidence": conf, "gross_return_pct": gross_pct, "net_return_pct": net_return_pct, "net_in_hand_inr": round(net_return_pct / 100.0 * capital_per_trade, 2), "holding_days": exit_idx - i, "horizon": "swing"})
                 i = exit_idx + 1
@@ -3056,9 +3086,10 @@ class StrategyBacktestRunner:
                 blended_exit = round((part1_exit * 0.5) + (part2_exit * 0.5), 2)
                 exit_price = round(blended_exit * (1.0 - SLIPPAGE_SWING_PCT / 100.0), 2)
                 gross_pct = round(((exit_price - entry) / entry) * 100.0, 2)
-                tax = abs(gross_pct) * (SWING_STCG_TAX_PCT / 100.0) if gross_pct > 0 else 0.0
-                stt = (SLIPPAGE_SWING_PCT / 100.0) * 2 * 100.0
-                net_return_pct = round(gross_pct - tax - stt - (FLAT_DP_FEE_INR / capital_per_trade * 100.0), 2)
+                stt = 0.20
+                pre_tax_pct = gross_pct - stt - (FLAT_DP_FEE_INR / capital_per_trade * 100.0)
+                tax = pre_tax_pct * (SWING_STCG_TAX_PCT / 100.0) if pre_tax_pct > 0 else 0.0
+                net_return_pct = round(pre_tax_pct - tax, 2)
                 outcome = "WIN" if net_return_pct > 0 else "LOSS"
                 trades.append({"outcome": outcome, "confidence": conf, "gross_return_pct": gross_pct, "net_return_pct": net_return_pct, "net_in_hand_inr": round(net_return_pct / 100.0 * capital_per_trade, 2), "holding_days": exit_idx - i, "horizon": "positional"})
                 i = exit_idx + 1
@@ -3161,9 +3192,10 @@ class StrategyBacktestRunner:
                 blended_exit = round((part1_exit * 0.5) + (part2_exit * 0.5), 2)
                 exit_price = round(blended_exit * (1.0 - SLIPPAGE_SWING_PCT / 100.0), 2)
                 gross_pct = round(((exit_price - entry) / entry) * 100.0, 2)
-                tax = abs(gross_pct) * (SWING_STCG_TAX_PCT / 100.0) if gross_pct > 0 else 0.0
-                stt = (SLIPPAGE_SWING_PCT / 100.0) * 2 * 100.0
-                net_return_pct = round(gross_pct - tax - stt - (FLAT_DP_FEE_INR / capital_per_trade * 100.0), 2)
+                stt = 0.20
+                pre_tax_pct = gross_pct - stt - (FLAT_DP_FEE_INR / capital_per_trade * 100.0)
+                tax = pre_tax_pct * (SWING_STCG_TAX_PCT / 100.0) if pre_tax_pct > 0 else 0.0
+                net_return_pct = round(pre_tax_pct - tax, 2)
                 outcome = "WIN" if net_return_pct > 0 else "LOSS"
                 trades.append({"outcome": outcome, "confidence": conf, "gross_return_pct": gross_pct, "net_return_pct": net_return_pct, "net_in_hand_inr": round(net_return_pct / 100.0 * capital_per_trade, 2), "holding_days": exit_idx - i, "horizon": "positional"})
                 i = exit_idx + 1
@@ -3306,9 +3338,10 @@ class StrategyBacktestRunner:
                 blended_exit = round((part1_exit * 0.5) + (part2_exit * 0.5), 2)
                 exit_price = round(blended_exit * (1.0 - SLIPPAGE_SWING_PCT / 100.0), 2)
                 gross_pct = round(((exit_price - entry_price) / entry_price) * 100.0, 2)
-                tax = abs(gross_pct) * (SWING_STCG_TAX_PCT / 100.0) if gross_pct > 0 else 0.0
-                stt = (SLIPPAGE_SWING_PCT / 100.0) * 2 * 100.0
-                net_return_pct = round(gross_pct - tax - stt - (FLAT_DP_FEE_INR / capital_per_trade * 100.0), 2)
+                stt = 0.20
+                pre_tax_pct = gross_pct - stt - (FLAT_DP_FEE_INR / capital_per_trade * 100.0)
+                tax = pre_tax_pct * (SWING_STCG_TAX_PCT / 100.0) if pre_tax_pct > 0 else 0.0
+                net_return_pct = round(pre_tax_pct - tax, 2)
                 outcome = "WIN" if net_return_pct > 0 else "LOSS"
 
                 trades.append({
@@ -3428,6 +3461,7 @@ class StrategyBacktestRunner:
             "total_trades": total,
             "wins": len(wins),
             "losses": len(losses),
+            "gross_wins": len(gross_wins),
             "win_rate_pct": win_rate,
             "avg_win_pct": avg_win_pct,
             "avg_loss_pct": avg_loss_pct,
@@ -3471,6 +3505,7 @@ class StrategyBacktestRunner:
             "total_trades": 0,
             "wins": 0,
             "losses": 0,
+            "gross_wins": 0,
             "win_rate_pct": 0.0,
             "avg_win_pct": 0.0,
             "avg_loss_pct": 0.0,
@@ -3521,12 +3556,16 @@ def run_full_suite_backtest(symbols: Optional[List[str]] = None, period: str = "
         # Default test basket representing Large, Mid, Small caps
         symbols = ["RELIANCE.NS", "RADICO.NS", "COFORGE.NS", "DIXON.NS", "TRENT.NS"]
 
-    # Pull Nifty 50 benchmark
+    # Pull Nifty 50 benchmark (Angel One SmartAPI primary, Yahoo fallback)
+    from angel_data_client import fetch_ohlcv_angel_first
+    p_low = (period or "1y").strip().lower()
+    days_map = {"5d": 10, "1mo": 35, "3mo": 95, "6mo": 185, "1y": 370, "2y": 740, "5y": 1825}
+    days = days_map.get(p_low, 370)
+
     benchmark_df = None
     nifty_regime_series = None   # pd.Series of bool: True = Nifty above 200 SMA on that date
     try:
-        nifty = yf.Ticker("^NSEI")
-        benchmark_df = nifty.history(period=period)
+        benchmark_df = fetch_ohlcv_angel_first("^NSEI", days=days)
         if benchmark_df is not None and len(benchmark_df) >= 50:
             bm_close = benchmark_df["Close"]
             bm_sma200 = bm_close.rolling(min(200, len(bm_close))).mean()
@@ -3537,6 +3576,7 @@ def run_full_suite_backtest(symbols: Optional[List[str]] = None, period: str = "
         logger.warning(f"Could not fetch ^NSEI benchmark: {e}")
 
     strategy_aggregates = {
+        "intraday_orb": {"name": "5m Intraday ORB + 25EMA", "horizon": "Intraday (0-1 Day)", "results": []},
         "holy_grail_swing": {"name": "Linda Raschke Holy Grail (20 EMA)", "horizon": "Swing (3-10 Days)", "results": []},
         "weinstein_vcp_swing": {"name": "Stan Weinstein Stage 2 & VCP", "horizon": "Positional Swing (10-30 Days)", "results": []},
         "darvas_box_swing": {"name": "Nicolas Darvas Box Breakout", "horizon": "Swing (5-25 Days)", "results": []},
@@ -3573,15 +3613,16 @@ def run_full_suite_backtest(symbols: Optional[List[str]] = None, period: str = "
     }
 
     for sym in symbols:
+        clean_sym = sym.replace(".NS", "").replace(".BO", "").strip().upper()
         try:
-            t = yf.Ticker(sym)
-            hist = t.history(period=period)
-            if hist.empty or len(hist) < 30:
+            hist = fetch_ohlcv_angel_first(clean_sym, days=days)
+            if hist is None or hist.empty or len(hist) < 30:
                 continue
 
             runner = StrategyBacktestRunner(hist, ticker=sym, benchmark_df=benchmark_df)
             # Attach Nifty regime gate so individual backtests can filter bear-market signals
             runner.nifty_regime_series = nifty_regime_series
+            res_orb = runner.run_intraday_orb()
             res_hg = runner.run_holy_grail_backtest()
             res_wv = runner.run_weinstein_vcp_backtest()
             res_darvas = runner.run_darvas_box_backtest()
@@ -3613,6 +3654,7 @@ def run_full_suite_backtest(symbols: Optional[List[str]] = None, period: str = "
             res_canslim = runner.run_canslim_growth_momentum_backtest()
             res_tori = runner.run_tori_trades_trendline_backtest()
 
+            strategy_aggregates["intraday_orb"]["results"].append(res_orb)
             strategy_aggregates["holy_grail_swing"]["results"].append(res_hg)
             strategy_aggregates["weinstein_vcp_swing"]["results"].append(res_wv)
             strategy_aggregates["darvas_box_swing"]["results"].append(res_darvas)

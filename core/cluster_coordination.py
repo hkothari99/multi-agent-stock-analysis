@@ -62,6 +62,7 @@ def acquire_scanner_lease(ttl_seconds: int = 240) -> Dict[str, Any]:
     if not is_cloud_db_active():
         return {"acquired": True, "leader_id": node_id, "leader_role": node_role, "reason": "Local single-node mode"}
 
+    conn = None
     try:
         conn = get_signals_connection()
         cur = conn.cursor()
@@ -107,7 +108,6 @@ def acquire_scanner_lease(ttl_seconds: int = 240) -> Dict[str, Any]:
                     (k, v, now_iso)
                 )
             conn.commit()
-            conn.close()
             return {
                 "acquired": True,
                 "leader_id": node_id,
@@ -115,7 +115,6 @@ def acquire_scanner_lease(ttl_seconds: int = 240) -> Dict[str, Any]:
                 "reason": "Preempted standby" if (cur_owner and cur_owner != node_id and not lease_expired) else "Lease held"
             }
 
-        conn.close()
         return {
             "acquired": False,
             "leader_id": cur_owner,
@@ -124,7 +123,16 @@ def acquire_scanner_lease(ttl_seconds: int = 240) -> Dict[str, Any]:
         }
     except Exception as e:
         logger.debug(f"Scanner lease check warning: {e}")
-        return {"acquired": True, "leader_id": node_id, "leader_role": node_role, "reason": "Fail-open lease fallback"}
+        # Fail-open only for PRIMARY_ANGEL; fail-closed for CLOUD_STANDBY during transient DB errors
+        if node_role == "PRIMARY_ANGEL":
+            return {"acquired": True, "leader_id": node_id, "leader_role": node_role, "reason": "Primary fail-open fallback"}
+        return {"acquired": False, "leader_id": "UNKNOWN", "leader_role": "UNKNOWN", "reason": "Standby deferred on DB error"}
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
 
 def claim_daily_event_once(event_key: str) -> bool:
@@ -136,9 +144,10 @@ def claim_daily_event_once(event_key: str) -> bool:
     if not is_cloud_db_active():
         return True
 
-    node_id, _ = get_node_identity()
+    node_id, node_role = get_node_identity()
     state_key = f"cluster_event_{event_key}"
     now_iso = datetime.now(timezone.utc).isoformat()
+    conn = None
     try:
         conn = get_signals_connection()
         cur = conn.cursor()
@@ -149,7 +158,6 @@ def claim_daily_event_once(event_key: str) -> bool:
         """)
         cur.execute("SELECT value FROM system_state WHERE key = ?", (state_key,))
         if cur.fetchone():
-            conn.close()
             return False
         cur.execute(
             "INSERT OR IGNORE INTO system_state (key, value, updated_at) VALUES (?, ?, ?)",
@@ -157,8 +165,13 @@ def claim_daily_event_once(event_key: str) -> bool:
         )
         changed = getattr(cur, "rowcount", 1)
         conn.commit()
-        conn.close()
         return changed != 0
     except Exception as e:
         logger.debug(f"Cluster event claim fallback for {event_key}: {e}")
-        return True
+        return node_role == "PRIMARY_ANGEL"
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass

@@ -194,9 +194,13 @@ def analyze_smart_money(symbol: str, period: str = "6mo", interval: str = "1d") 
     ticker_sym = clean_sym if ("." in clean_sym or clean_sym.startswith("^")) else f"{clean_sym}.NS"
 
     try:
-        t = yf.Ticker(ticker_sym)
-        hist = t.history(period=period, interval=interval)
-        if hist.empty or len(hist) < 30:
+        from angel_data_client import fetch_ohlcv_angel_first
+        days_map = {"1mo": 35, "3mo": 95, "6mo": 190, "1y": 365, "2y": 730}
+        hist = fetch_ohlcv_angel_first(ticker_sym, days=days_map.get(period, 190), interval="ONE_DAY" if interval == "1d" else "FIFTEEN_MINUTE")
+        if hist is None or hist.empty or len(hist) < 30:
+            t = yf.Ticker(ticker_sym)
+            hist = t.history(period=period, interval=interval)
+        if hist is None or hist.empty or len(hist) < 30:
             return {"status": "error", "message": f"Insufficient data for {symbol}"}
 
         atr_series = _calc_atr(hist)

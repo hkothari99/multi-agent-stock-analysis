@@ -29,8 +29,9 @@ def is_active_trading_day() -> bool:
     if now.weekday() >= 5:  # Saturday or Sunday
         return False
     try:
-        from market_calendar import is_trading_day
-        return is_trading_day(now.date())
+        from market_calendar import is_market_trading_day
+        is_td, _ = is_market_trading_day(now)
+        return bool(is_td)
     except Exception:
         return now.weekday() < 5
 
@@ -88,20 +89,26 @@ def start_scheduler_daemon(dry_run: bool = False):
         trading_day = is_active_trading_day()
 
         if trading_day:
-            # 1. 09:20 AM Gap Check
-            if now_time_str == "09:20" and last_minute_run.get("gap_check") != now_date_str:
+            # 1. 09:20-09:24 AM Gap Check (window guard prevents skipping if prior task took >60s)
+            if "09:20" <= now_time_str < "09:25" and last_minute_run.get("gap_check") != now_date_str:
                 last_minute_run["gap_check"] = now_date_str
                 run_job_gap_check(dry_run=dry_run)
 
-            # 2. Market hours live monitor (every 15 min from 09:25 to 15:25)
-            if ("09:25" <= now_time_str <= "15:25") and (now.minute % 15 == 0):
-                slot_key = f"{now_date_str}_{now_time_str}"
+            # 2. Market hours live monitor (every 15 min from 09:25 to 15:25, using minute bucket)
+            if "09:25" <= now_time_str <= "15:25":
+                bucket = f"{now.hour:02d}:{(now.minute // 15) * 15:02d}"
+                slot_key = f"{now_date_str}_{bucket}"
                 if last_minute_run.get("live_monitor") != slot_key:
                     last_minute_run["live_monitor"] = slot_key
                     run_job_live_monitor(dry_run=dry_run)
 
-            # 3. 15:35 PM EOD Pipeline
-            if now_time_str == "15:35" and last_minute_run.get("eod_pipeline") != now_date_str:
+            # 3. 12:30 PM Midday Recheck
+            if "12:30" <= now_time_str < "12:35" and last_minute_run.get("midday_check") != now_date_str:
+                last_minute_run["midday_check"] = now_date_str
+                run_job_live_monitor(dry_run=dry_run)
+
+            # 4. 15:35-15:40 PM EOD Pipeline
+            if "15:35" <= now_time_str < "15:40" and last_minute_run.get("eod_pipeline") != now_date_str:
                 last_minute_run["eod_pipeline"] = now_date_str
                 run_job_eod_pipeline(dry_run=dry_run)
         else:

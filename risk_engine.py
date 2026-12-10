@@ -18,6 +18,8 @@ Enforces:
 
 import os
 import math
+import time
+import threading
 import logging
 from datetime import datetime, timezone, timedelta
 from typing import Dict, Any, Tuple, List, Optional
@@ -27,6 +29,9 @@ from fii_dii_tracker import get_fii_dii_summary
 from market_breadth import get_market_breadth_score
 
 logger = logging.getLogger("risk_engine")
+_MACRO_CACHE_LOCK = threading.Lock()
+_MACRO_CACHE: Dict[str, Any] = {"ts": 0.0, "data": None}
+_MACRO_CACHE_TTL_SEC = 300
 
 DEFAULT_TEST_CAPITAL = float(os.getenv("DEFAULT_CAPITAL_INR", "20000.0"))  # Default ₹20,000 capital
 DEFAULT_RISK_PER_TRADE_PCT = 2.0  # Max 2% capital risk per trade (₹400 risk on ₹20,000)
@@ -130,12 +135,13 @@ def calculate_position_size(
     is_intraday = horizon.lower() in ("intraday", "orb", "0-1 day")
 
     if is_intraday:
-        # Intraday: STT is 0.025% on sell only + Exchange/SEBI/GST ~0.03%
+        # Intraday: STT is 0.025% on sell only + Exchange/SEBI/GST ~0.03% on roundtrip
+        roundtrip_val = position_value + (qty * clean_t1)
         stt_inr = round((qty * clean_t1) * 0.00025, 2)
-        exchange_charges_inr = round(position_value * 0.0003, 2)
-        statutory_charges_inr = round(stt_int := (stt_inr + exchange_charges_inr), 2)
+        exchange_charges_inr = round(roundtrip_val * 0.0003, 2)
+        statutory_charges_inr = round(stt_inr + exchange_charges_inr, 2)
         dp_charges_inr = 0.0  # Zero DP fee for intraday equity
-        slippage_inr = round(position_value * (SLIPPAGE_INTRADAY_PCT / 100.0), 2)
+        slippage_inr = round(roundtrip_val * (SLIPPAGE_INTRADAY_PCT / 100.0), 2)
         total_friction_inr = round(statutory_charges_inr + dp_charges_inr + slippage_inr, 2)
 
         net_gain_before_tax = max(0.0, round(gross_profit_inr - total_friction_inr, 2))
@@ -143,13 +149,14 @@ def calculate_position_size(
         tax_inr = round(net_gain_before_tax * (INTRADAY_TAX_SLAB_PCT / 100.0), 2)
         tax_regime_label = "30% Speculative Business Slab (Sec 43(5))"
     else:
-        # Swing / Delivery: STT is 0.10% buy + 0.10% sell = 0.20% + Exchange/GST ~0.03%
-        stt_inr = round(position_value * 0.0020, 2)
-        exchange_charges_inr = round(position_value * 0.0003, 2)
+        # Swing / Delivery: STT is 0.10% buy + 0.10% sell + Exchange/GST ~0.03% on roundtrip
+        roundtrip_val = position_value + (qty * clean_t1)
+        stt_inr = round(roundtrip_val * 0.0010, 2)
+        exchange_charges_inr = round(roundtrip_val * 0.0003, 2)
         statutory_charges_inr = round(stt_inr + exchange_charges_inr, 2)
         # Flat Dhan/CDSL DP fee on delivery sell
         dp_charges_inr = FLAT_DP_FEE_INR if qty > 0 else 0.0
-        slippage_inr = round(position_value * (SLIPPAGE_SWING_PCT / 100.0), 2)
+        slippage_inr = round(roundtrip_val * (SLIPPAGE_SWING_PCT / 100.0), 2)
         total_friction_inr = round(statutory_charges_inr + dp_charges_inr + slippage_inr, 2)
 
         net_gain_before_tax = max(0.0, round(gross_profit_inr - total_friction_inr, 2))
@@ -396,45 +403,55 @@ def check_sebi_overtrading_cap(
     )
 
 
-def get_global_macro_and_market_regime() -> Dict[str, Any]:
+def get_global_macro_and_market_regime(force_refresh: bool = False) -> Dict[str, Any]:
     """
-    Pulls live macro indicators:
-    - India VIX (^INDIAVIX)
-    - Brent Crude Oil (BZ=F)
-    - Nifty 50 vs 200-DMA (^NSEI)
-    - World news & war/geopolitical sentiment
+    Pulls live macro indicators with 5-minute TTL cache (Angel One AMXIDX first):
+    - India VIX (^INDIAVIX) -> Angel One AMXIDX primary, yfinance fallback
+    - Nifty 50 vs 200-DMA (^NSEI) -> Angel One AMXIDX primary, yfinance fallback
+    - Brent Crude Oil (BZ=F) -> yfinance external commodity feed
+    - World news & war/geopolitical sentiment + FII/DII + NSE Market Breadth
     """
+    now_ts = time.time()
+    if not force_refresh:
+        with _MACRO_CACHE_LOCK:
+            if _MACRO_CACHE["data"] is not None and (now_ts - _MACRO_CACHE["ts"]) < _MACRO_CACHE_TTL_SEC:
+                return dict(_MACRO_CACHE["data"])
+
     vix = 14.2
     crude = 74.5
-    nifty_trend = "BULLISH"
-    nifty_vs_200dma = 3.5
+    nifty_trend = "NEUTRAL"
+    nifty_vs_200dma = 0.0
+    vix_source = "FALLBACK"
+    nifty_source = "FALLBACK"
 
     try:
-        t_vix = yf.Ticker("^INDIAVIX")
-        h_vix = t_vix.history(period="5d")
-        if not h_vix.empty:
+        from angel_data_client import fetch_ohlcv_angel_first
+        h_vix = fetch_ohlcv_angel_first("^INDIAVIX", days=15, interval="ONE_DAY")
+        if h_vix is not None and not h_vix.empty:
             vix = round(float(h_vix["Close"].iloc[-1]), 2)
-    except Exception:
-        pass
+            vix_source = "ANGEL_ONE" if len(h_vix) > 0 else "FALLBACK"
+    except Exception as e_vix:
+        logger.debug(f"VIX fetch failed (using fallback): {e_vix}")
 
     try:
         t_oil = yf.Ticker("BZ=F")
         h_oil = t_oil.history(period="5d")
         if not h_oil.empty:
             crude = round(float(h_oil["Close"].iloc[-1]), 2)
-    except Exception:
-        pass
+    except Exception as e_oil:
+        logger.debug(f"Crude BZ=F fetch failed (using fallback): {e_oil}")
 
     try:
-        t_nifty = yf.Ticker("^NSEI")
-        h_nifty = t_nifty.history(period="1y")
-        if not h_nifty.empty and len(h_nifty) >= 50:
+        from angel_data_client import fetch_ohlcv_angel_first
+        h_nifty = fetch_ohlcv_angel_first("^NSEI", days=260, interval="ONE_DAY")
+        if h_nifty is not None and not h_nifty.empty and len(h_nifty) >= 50:
             last_nifty = float(h_nifty["Close"].iloc[-1])
             sma_200 = float(h_nifty["Close"].tail(200).mean()) if len(h_nifty) >= 200 else float(h_nifty["Close"].mean())
             nifty_vs_200dma = round(((last_nifty - sma_200) / sma_200) * 100.0, 2)
             nifty_trend = "BULLISH" if nifty_vs_200dma > 0 else "BEARISH"
-    except Exception:
-        pass
+            nifty_source = "ANGEL_ONE"
+    except Exception as e_nf:
+        logger.debug(f"Nifty macro fetch failed (using fallback): {e_nf}")
 
     # Global World Media & Geopolitics Sentiment
     world_news = fetch_google_news_rss("crude oil OR war tensions OR middle east OR Indian stock market", limit=5)
@@ -469,11 +486,14 @@ def get_global_macro_and_market_regime() -> Dict[str, Any]:
         regime = "CASH MODE"
         regime_warning = f"NSE Market Breadth Hostile ({breadth_data.get('composite_score')}/100). {breadth_data.get('description')}"
 
-    return {
+    result = {
         "india_vix": vix,
         "crude_oil_usd": crude,
         "nifty_vs_200dma_pct": nifty_vs_200dma,
         "nifty_trend": nifty_trend,
+        "vix_source": vix_source,
+        "nifty_source": nifty_source,
+        "macro_degraded": (vix_source == "FALLBACK" and nifty_source == "FALLBACK"),
         "global_macro_tone": macro_tone,
         "regime": regime,
         "regime_warning": regime_warning,
@@ -481,6 +501,10 @@ def get_global_macro_and_market_regime() -> Dict[str, Any]:
         "market_breadth": breadth_data,
         "world_headlines": [n.get("title") for n in world_news[:3]]
     }
+    with _MACRO_CACHE_LOCK:
+        _MACRO_CACHE["ts"] = now_ts
+        _MACRO_CACHE["data"] = dict(result)
+    return result
 
 
 def triage_macro_regime_v4(
@@ -642,19 +666,36 @@ def risk_officer_evaluation(
     final_confidence = confidence
 
     # Filter A: Earnings Blackout Check
-    news_titles = [item.get("title", "") for item in evidence.get("news", {}).get("items", [])]
-    is_earnings_blackout, earnings_msg = check_earnings_blackout(symbol, headlines=news_titles)
+    raw_news = evidence.get("news", {})
+    if isinstance(raw_news, dict):
+        raw_items = raw_news.get("items") or raw_news.get("recent") or []
+    elif isinstance(raw_news, list):
+        raw_items = raw_news
+    else:
+        raw_items = []
+    news_titles = [
+        item.get("title", "") if isinstance(item, dict) else str(item)
+        for item in raw_items
+    ]
+    is_earnings_blackout, earnings_msg = check_earnings_blackout(symbol, info=evidence.get("fundamentals"), headlines=news_titles)
     if is_earnings_blackout and proposed_verdict == "BUY":
         veto_applied = True
         veto_reason = f"VETO: {earnings_msg}"
         final_verdict = "WATCH"
         final_confidence = min(final_confidence, 5)
 
-    # Filter B: Circuit Band / Liquidity Trap Check
+    # Filter B: Circuit Band / Liquidity Trap Check & ASM/GSM Surveillance
     is_circuit_locked, circuit_msg = check_circuit_band(day_chg, day_high, day_low, live_p)
     if is_circuit_locked and proposed_verdict == "BUY":
         veto_applied = True
         veto_reason = f"VETO: {circuit_msg}"
+        final_verdict = "AVOID"
+        final_confidence = min(final_confidence, 4)
+
+    is_surveillance, surv_msg = check_asm_gsm_status(symbol, info=evidence.get("fundamentals"))
+    if is_surveillance and proposed_verdict == "BUY" and not veto_applied:
+        veto_applied = True
+        veto_reason = f"VETO: {surv_msg}"
         final_verdict = "AVOID"
         final_confidence = min(final_confidence, 4)
 
@@ -675,8 +716,8 @@ def risk_officer_evaluation(
         final_verdict = "WATCH"
         final_confidence = min(final_confidence, 5)
 
-    # Filter E: Macro Cash Mode
-    if macro_data.get("regime") == "CASH MODE" and not veto_applied:
+    # Filter E: Macro Cash Mode (only downgrade BUY, never upgrade AVOID)
+    if macro_data.get("regime") == "CASH MODE" and proposed_verdict == "BUY" and not veto_applied:
         veto_applied = True
         veto_reason = f"VETO: Market regime is in CASH MODE ({macro_data.get('regime_warning')})."
         final_verdict = "WATCH"
@@ -706,7 +747,7 @@ def risk_officer_evaluation(
         entry_lvl = float(levels.get("entry", live_p))
         sl_lvl = float(levels.get("stop_loss", live_p * 0.96))
         t1_lvl = float(levels.get("target_1", live_p * 1.05))
-        sizing_sample = calculate_position_size(entry_lvl, sl_lvl, t1_lvl, capital=5000.0, horizon="swing", symbol=symbol)
+        sizing_sample = calculate_position_size(entry_lvl, sl_lvl, t1_lvl, capital=DEFAULT_TEST_CAPITAL, horizon="swing", symbol=symbol)
         hurdle_violated, f_ratio, f_msg = check_cost_friction_hurdle(sizing_sample, max_friction_ratio=0.35)
         friction_hurdle_violated = hurdle_violated
         friction_hurdle_ratio = f_ratio

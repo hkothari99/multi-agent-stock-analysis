@@ -15,6 +15,7 @@ Usage:
 """
 
 import os
+import re
 import time
 import logging
 from typing import Tuple, Optional, List, Dict, Any
@@ -29,8 +30,8 @@ _CACHE_TTL = 1800  # 30 minutes
 SECTOR_INDEX_MAP = {
     "Bank": "^NSEBANK",
     "Banking": "^NSEBANK",
-    "Financial Services": "^NSEBANK",
-    "NBFC": "^NSEBANK",
+    "Financial Services": "^CNXFIN",
+    "NBFC": "^CNXFIN",
     "IT": "^CNXIT",
     "Technology": "^CNXIT",
     "Software": "^CNXIT",
@@ -63,17 +64,16 @@ SECTOR_INDEX_MAP = {
 
 
 def _get_sector_ticker(sector: str) -> Optional[str]:
-    """Find the NSE sectoral index ticker for a given sector string."""
+    """Find the NSE sectoral index ticker for a given sector string using word-boundary matching."""
     if not sector:
         return None
     sector_clean = sector.strip()
-    # Exact match first
     if sector_clean in SECTOR_INDEX_MAP:
         return SECTOR_INDEX_MAP[sector_clean]
-    # Partial match (case-insensitive keyword scan)
+    # Word-boundary scan (prevents 'IT' matching 'Utilities'/'Capital')
     sector_lower = sector_clean.lower()
     for key, ticker in SECTOR_INDEX_MAP.items():
-        if key.lower() in sector_lower or sector_lower in key.lower():
+        if re.search(rf"\b{re.escape(key.lower())}\b", sector_lower):
             return ticker
     return None
 
@@ -101,13 +101,28 @@ def is_sector_in_uptrend(sector: str) -> Tuple[bool, str]:
         return cached["uptrend"], cached["reason"]
 
     try:
-        import yfinance as yf
-        df = yf.download(ticker, period="52wk", interval="1wk",
-                         auto_adjust=True, progress=False, timeout=10)
-        if df is None or df.empty or len(df) < 20:
+        close = None
+        # Primary: Angel One AMXIDX daily candles resampled to weekly
+        try:
+            from angel_data_client import fetch_ohlcv_angel_first
+            df_daily = fetch_ohlcv_angel_first(ticker, days=365, interval="ONE_DAY", fallback_to_yahoo=False)
+            if df_daily is not None and not df_daily.empty and "Close" in df_daily:
+                weekly = df_daily["Close"].resample("W-FRI").last().dropna()
+                if len(weekly) >= 20:
+                    close = weekly
+        except Exception:
+            close = None
+
+        if close is None or len(close) < 20:
+            import yfinance as yf
+            df = yf.download(ticker, period="52wk", interval="1wk",
+                             auto_adjust=True, progress=False, timeout=10)
+            if df is not None and not df.empty and len(df) >= 20:
+                close = df["Close"].squeeze().dropna()
+
+        if close is None or len(close) < 20:
             result = (True, f"Sector data unavailable for {ticker} — gate bypassed")
         else:
-            close = df["Close"].squeeze().dropna()
             ema_20w = float(close.ewm(span=20, adjust=False).mean().iloc[-1])
             last_close = float(close.iloc[-1])
             is_up = last_close > ema_20w

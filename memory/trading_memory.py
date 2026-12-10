@@ -197,6 +197,25 @@ def log_trade_outcome(
     return updated
 
 
+def _strategy_lookup_keyword(strategy: str) -> str:
+    """Normalizes a strategy title into a stable keyword for empirical DB matching."""
+    s = str(strategy or "").strip()
+    if not s:
+        return ""
+    s_lower = s.lower()
+    if "minervini" in s_lower or "vcp" in s_lower or "stage 2" in s_lower:
+        return "Minervini"
+    if "orb" in s_lower or "opening range" in s_lower:
+        return "ORB"
+    if "ema" in s_lower or "pullback" in s_lower:
+        return "Pullback"
+    if "momentum" in s_lower or "breakout" in s_lower:
+        return "Momentum"
+    if "compounder" in s_lower or "garp" in s_lower:
+        return "Compounder"
+    return s.split()[0]
+
+
 def query_bayesian_edge(
     strategy: str,
     market_breadth_pct: float,
@@ -215,33 +234,36 @@ def query_bayesian_edge(
     """
     init_memory_db()
     conn = get_memory_db_connection()
-    cursor = conn.cursor()
+    strat_kw = _strategy_lookup_keyword(strategy)
+    try:
+        cursor = conn.cursor()
 
-    regime = get_breadth_regime(market_breadth_pct)
-    quad = sector_quadrant.upper()
+        regime = get_breadth_regime(market_breadth_pct)
+        quad = (sector_quadrant or "NEUTRAL").upper()
+        like_pat = f"%{strat_kw}%" if strat_kw else "%"
 
-    # Query 1: Strategy performance under this specific breadth regime
-    cursor.execute("""
-    SELECT outcome, net_pnl_pct FROM trade_fingerprints
-    WHERE strategy LIKE ? AND breadth_regime = ? AND outcome IN ('WIN', 'LOSS')
-    """, (f"%{strategy.split()[0]}%", regime))
-    breadth_rows = cursor.fetchall()
+        # Query 1: Strategy performance under this specific breadth regime
+        cursor.execute("""
+        SELECT outcome, net_pnl_pct FROM trade_fingerprints
+        WHERE strategy LIKE ? AND breadth_regime = ? AND outcome IN ('WIN', 'LOSS')
+        """, (like_pat, regime))
+        breadth_rows = cursor.fetchall()
 
-    # Query 2: Strategy performance under this specific sector quadrant
-    cursor.execute("""
-    SELECT outcome, net_pnl_pct FROM trade_fingerprints
-    WHERE strategy LIKE ? AND sector_quadrant = ? AND outcome IN ('WIN', 'LOSS')
-    """, (f"%{strategy.split()[0]}%", quad))
-    sector_rows = cursor.fetchall()
+        # Query 2: Strategy performance under this specific sector quadrant
+        cursor.execute("""
+        SELECT outcome, net_pnl_pct FROM trade_fingerprints
+        WHERE strategy LIKE ? AND sector_quadrant = ? AND outcome IN ('WIN', 'LOSS')
+        """, (like_pat, quad))
+        sector_rows = cursor.fetchall()
 
-    # Query 3: Joint matching condition
-    cursor.execute("""
-    SELECT outcome, net_pnl_pct FROM trade_fingerprints
-    WHERE strategy LIKE ? AND breadth_regime = ? AND sector_quadrant = ? AND outcome IN ('WIN', 'LOSS')
-    """, (f"%{strategy.split()[0]}%", regime, quad))
-    joint_rows = cursor.fetchall()
-
-    conn.close()
+        # Query 3: Joint matching condition
+        cursor.execute("""
+        SELECT outcome, net_pnl_pct FROM trade_fingerprints
+        WHERE strategy LIKE ? AND breadth_regime = ? AND sector_quadrant = ? AND outcome IN ('WIN', 'LOSS')
+        """, (like_pat, regime, quad))
+        joint_rows = cursor.fetchall()
+    finally:
+        conn.close()
 
     # If joint sample size is sufficient (>= 3), use joint empirical probability
     # Otherwise, blend breadth conditional and sector conditional using Bayesian prior

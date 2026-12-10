@@ -9,6 +9,7 @@
       --bg-page: #f8fafc;
       --bg-card: #ffffff;
       --bg-subtle: #f8fafc;
+      --bg-hover: #f1f5f9;
       --border-color: #e2e8f0;
       --border-subtle: #f1f5f9;
       --text-main: #0f172a;
@@ -39,6 +40,7 @@
       --bg-page: #0b0f19;
       --bg-card: #111827;
       --bg-subtle: #1f2937;
+      --bg-hover: #1f2937;
       --border-color: #374151;
       --border-subtle: #1f2937;
       --text-main: #f9fafb;
@@ -60,6 +62,48 @@
       --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.4);
       background-color: #0b0f19 !important;
       color: #f9fafb !important;
+    }
+
+    body.dark-mode .utility-bar {
+      background: var(--bg-card);
+      border-color: var(--border-color);
+      color: var(--text-main);
+    }
+
+    body.dark-mode #box-position-sizing {
+      background: rgba(16, 185, 129, 0.12) !important;
+      border-color: rgba(16, 185, 129, 0.35) !important;
+      color: #a7f3d0 !important;
+    }
+
+    body.dark-mode #box-risk-officer {
+      background: rgba(245, 158, 11, 0.12) !important;
+      border-color: rgba(245, 158, 11, 0.35) !important;
+      color: #fde68a !important;
+    }
+
+    body.dark-mode #box-risk-officer #ro-macro-line {
+      color: #fcd34d !important;
+    }
+
+    body.dark-mode #sector-gate-warning {
+      background: rgba(249, 115, 22, 0.14) !important;
+      border-color: rgba(249, 115, 22, 0.4) !important;
+      color: #fdba74 !important;
+    }
+
+    body.dark-mode #teardown-shell {
+      background: var(--bg-subtle) !important;
+      border-color: var(--border-color) !important;
+    }
+
+    body.dark-mode #teardown-shell .td-subcard {
+      background: var(--bg-card) !important;
+      color: var(--text-main) !important;
+    }
+
+    body.dark-mode #teardown-shell .td-whale-title {
+      color: #e2e8f0 !important;
     }
 
     * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -666,13 +710,13 @@
         </label>
       </div>
 
-      <button onclick="triggerEODPipeline()" title="Run Bharat Trader RS + Alpha Radar EOD scan" style="background: rgba(16,185,129,0.15); color: #34d399; border: 1px solid rgba(16,185,129,0.4); padding: 5px 14px; border-radius: 6px; font-size: 12px; font-weight: 700; cursor: pointer; white-space: nowrap;">
+      <button onclick="triggerEODPipeline(this)" title="Run Bharat Trader RS + Alpha Radar EOD scan" style="background: rgba(16,185,129,0.15); color: #34d399; border: 1px solid rgba(16,185,129,0.4); padding: 5px 14px; border-radius: 6px; font-size: 12px; font-weight: 700; cursor: pointer; white-space: nowrap;">
         📡 Run EOD Scan
       </button>
     </div>
 
-    <!-- Quick Navigation Links (Terminal, 30-Day Paper Trial, 40-Yr Stress Test, Backtest, Weekly Report) -->
-    <div style="display: flex; gap: 8px; margin-bottom: 16px; flex-wrap: wrap; align-items: center;">
+    <!-- Quick Navigation Links & Live System Health Pill -->
+    <nav aria-label="Terminal Views" style="display: flex; gap: 8px; margin-bottom: 16px; flex-wrap: wrap; align-items: center;">
       <a href="/" style="background: var(--primary); color: white; padding: 6px 13px; border-radius: 6px; text-decoration: none; font-size: 12px; font-weight: 700; display: inline-flex; align-items: center; gap: 5px;">
         <span>📊 Live Terminal</span>
       </a>
@@ -680,31 +724,34 @@
         <span style="display: inline-block; width: 7px; height: 7px; background: #10b981; border-radius: 50%; box-shadow: 0 0 8px #10b981;"></span>
         <span>📋 30-Day Paper Trial</span>
       </a>
+      <a href="/vector_grid" style="background: rgba(99, 102, 241, 0.16); color: #818cf8; border: 1px solid rgba(99, 102, 241, 0.4); padding: 6px 13px; border-radius: 6px; text-decoration: none; font-size: 12px; font-weight: 800; display: inline-flex; align-items: center; gap: 5px;">
+        <span>🧬 VectorBT Grid</span>
+      </a>
       <a href="/stress_test_40yr" style="background: rgba(56, 189, 248, 0.15); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.4); padding: 6px 13px; border-radius: 6px; text-decoration: none; font-size: 12px; font-weight: 700; display: inline-flex; align-items: center; gap: 5px;">
         <span>🏛️ 40-Yr Stress Test</span>
       </a>
-      <a href="/journey" style="background: rgba(168, 85, 247, 0.15); color: #c084fc; border: 1px solid rgba(168, 85, 247, 0.4); padding: 6px 13px; border-radius: 6px; text-decoration: none; font-size: 12px; font-weight: 800; display: inline-flex; align-items: center; gap: 5px;">
-        <span>🚀 Build Journey & Milestones</span>
+      <a href="/market_lab_backtest?format=html" style="background: rgba(245, 158, 11, 0.15); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.4); padding: 6px 13px; border-radius: 6px; text-decoration: none; font-size: 12px; font-weight: 800; display: inline-flex; align-items: center; gap: 5px;">
+        <span>🔬 Market-Lab 24</span>
       </a>
       <a href="/backtest?format=html" style="background: #1e293b; color: #f8fafc; border: 1px solid var(--border-color); padding: 6px 13px; border-radius: 6px; text-decoration: none; font-size: 12px; font-weight: 700; display: inline-flex; align-items: center; gap: 5px;">
-        <span>🧪 Backtest & Institutional Metrics</span>
-      </a>
-      <a href="/market_lab_backtest?format=html" style="background: rgba(245, 158, 11, 0.15); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.4); padding: 6px 13px; border-radius: 6px; text-decoration: none; font-size: 12px; font-weight: 800; display: inline-flex; align-items: center; gap: 5px;">
-        <span>🔬 Market-Lab 24 Suite</span>
-      </a>
-      <a href="/weekly_report?format=html" style="background: #1e293b; color: #f8fafc; border: 1px solid var(--border-color); padding: 6px 13px; border-radius: 6px; text-decoration: none; font-size: 12px; font-weight: 700; display: inline-flex; align-items: center; gap: 5px;">
-        <span>📈 Weekly Report</span>
-      </a>
-      <a href="#tradingagents-section" style="background: rgba(147, 51, 234, 0.15); color: #c084fc; border: 1px solid rgba(147, 51, 234, 0.4); padding: 6px 13px; border-radius: 6px; text-decoration: none; font-size: 12px; font-weight: 800; display: inline-flex; align-items: center; gap: 5px;">
-        <span>🏛️ TradingAgents Arena</span>
+        <span>🧪 Backtest</span>
       </a>
       <a href="/performance?format=html" style="background: #1e293b; color: #f8fafc; border: 1px solid var(--border-color); padding: 6px 13px; border-radius: 6px; text-decoration: none; font-size: 12px; font-weight: 700; display: inline-flex; align-items: center; gap: 5px;">
         <span>🎯 Signals Ledger</span>
       </a>
-      <span style="margin-left: auto; font-size: 12px; color: var(--text-muted); font-weight: 600;">
-        Universe: <strong>2,677 Multi-Cap Equities (Angel One Feed)</strong>
+      <a href="/weekly_report?format=html" style="background: #1e293b; color: #f8fafc; border: 1px solid var(--border-color); padding: 6px 13px; border-radius: 6px; text-decoration: none; font-size: 12px; font-weight: 700; display: inline-flex; align-items: center; gap: 5px;">
+        <span>📈 Weekly</span>
+      </a>
+      <a href="/journey" style="background: rgba(168, 85, 247, 0.15); color: #c084fc; border: 1px solid rgba(168, 85, 247, 0.4); padding: 6px 13px; border-radius: 6px; text-decoration: none; font-size: 12px; font-weight: 800; display: inline-flex; align-items: center; gap: 5px;">
+        <span>🚀 Journey</span>
+      </a>
+      <a href="#tradingagents-section" style="background: rgba(147, 51, 234, 0.15); color: #c084fc; border: 1px solid rgba(147, 51, 234, 0.4); padding: 6px 13px; border-radius: 6px; text-decoration: none; font-size: 12px; font-weight: 800; display: inline-flex; align-items: center; gap: 5px;">
+        <span>🏛️ Agents</span>
+      </a>
+      <span id="system-health-pill" style="margin-left: auto; font-size: 11.5px; padding: 5px 11px; border-radius: 999px; background: rgba(16, 185, 129, 0.12); color: #10b981; border: 1px solid rgba(16, 185, 129, 0.35); font-weight: 700;">
+        Angel One · 2,677 Stocks · CB: Checking...
       </span>
-    </div>
+    </nav>
 
     <!-- Active 30-Day Forward Paper Trial Showcase Banner -->
     <div style="background: linear-gradient(135deg, rgba(16, 185, 129, 0.08), rgba(6, 182, 212, 0.08)); border: 1px solid rgba(16, 185, 129, 0.25); border-radius: 10px; padding: 12px 16px; margin-bottom: 18px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px;">
@@ -1130,29 +1177,29 @@
         </div>
 
         <!-- Deep Institutional 20-Year Veteran Tear-Down -->
-        <div style="margin-top: 16px; background: #f8fafc; border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 16px;">
+        <div id="teardown-shell" style="margin-top: 16px; background: #f8fafc; border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 16px;">
           <div style="font-weight: 800; font-size: 14px; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center;">
             <span>🏛️ 20-Year Institutional Analyst Tear-Down (Unvarnished Truth)</span>
             <span id="teardown-verdict-badge" class="badge-verdict buy">STRONG BUY (9/10)</span>
           </div>
           
           <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; margin-bottom: 12px; font-size: 12.5px;">
-            <div style="background: white; border: 1px solid var(--border-color); padding: 10px; border-radius: 6px;">
+            <div class="td-subcard" style="background: white; border: 1px solid var(--border-color); padding: 10px; border-radius: 6px;">
               <div style="font-weight: 700; color: #0369a1; margin-bottom: 4px;">1. Fundamentals & Cash Flow</div>
               <div id="td-fund-status" style="font-weight: 700;">HEALTHY FRANCHISE</div>
               <div id="td-fund-notes" style="color: var(--text-muted); margin-top: 2px;">—</div>
             </div>
-            <div style="background: white; border: 1px solid var(--border-color); padding: 10px; border-radius: 6px;">
+            <div class="td-subcard" style="background: white; border: 1px solid var(--border-color); padding: 10px; border-radius: 6px;">
               <div style="font-weight: 700; color: #92400e; margin-bottom: 4px;">2. Management DNA & Promoter Integrity</div>
               <div id="td-mgmt-status" style="font-weight: 700;">AGGRESSIVE EXECUTION</div>
               <div id="td-mgmt-notes" style="color: var(--text-muted); margin-top: 2px;">—</div>
             </div>
-            <div style="background: white; border: 1px solid var(--border-color); padding: 10px; border-radius: 6px;">
+            <div class="td-subcard" style="background: white; border: 1px solid var(--border-color); padding: 10px; border-radius: 6px;">
               <div style="font-weight: 700; color: #15803d; margin-bottom: 4px;">3. Valuation Reality vs Growth</div>
               <div id="td-val-status" style="font-weight: 700;">REASONABLE MARGIN OF SAFETY</div>
               <div id="td-val-notes" style="color: var(--text-muted); margin-top: 2px;">—</div>
             </div>
-            <div style="background: white; border: 1px solid var(--border-color); padding: 10px; border-radius: 6px;">
+            <div class="td-subcard" style="background: white; border: 1px solid var(--border-color); padding: 10px; border-radius: 6px;">
               <div style="font-weight: 700; color: #6b21a8; margin-bottom: 4px;">4. Technical Structure (Weinstein Stage)</div>
               <div id="td-tech-stage" style="font-weight: 700;">STAGE 2: MARKUP</div>
               <div id="td-tech-notes" style="color: var(--text-muted); margin-top: 2px;">—</div>
@@ -1160,8 +1207,8 @@
           </div>
 
           <!-- Smart Money / Indian Big Whales (Damani, Kedia, Jhunjhunwala) -->
-          <div style="background: #ffffff; border: 1px solid var(--border-color); border-radius: 6px; padding: 10px 14px; margin-bottom: 12px; font-size: 12.5px;">
-            <div style="font-weight: 700; color: #1e293b; margin-bottom: 4px;">🐋 Indian Super-Investor & Smart Money Footprint (Copycat Tracker)</div>
+          <div class="td-subcard" style="background: #ffffff; border: 1px solid var(--border-color); border-radius: 6px; padding: 10px 14px; margin-bottom: 12px; font-size: 12.5px;">
+            <div class="td-whale-title" style="font-weight: 700; color: #1e293b; margin-bottom: 4px;">🐋 Indian Super-Investor & Smart Money Footprint (Copycat Tracker)</div>
             <div id="td-smart-activity" style="color: var(--text-main); font-weight: 600;">HEAVY ACCUMULATION (Bulk/Block Inflows)</div>
             <div id="td-whale-list" style="color: var(--text-muted); font-size: 12px; margin-top: 2px;">—</div>
           </div>
@@ -1659,7 +1706,7 @@
                 </div>
 
                 <div style="margin: 8px 0; font-size: 11.5px; font-weight: 600; color: #0284c7; background: #e0f2fe; padding: 4px 8px; border-radius: 4px;">
-                  ⚡ ${p.strategy_setup}
+                  ⚡ ${escapeHtml(p.strategy_setup)}
                 </div>
 
                 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px; font-size: 11.5px; margin: 10px 0; background: var(--bg-hover); padding: 8px; border-radius: 6px;">
@@ -1668,7 +1715,7 @@
                   <div style="color: #10b981;"><b>T1:</b> ₹${p.target_1.toLocaleString()}</div>
                   <div style="color: #059669;"><b>T2:</b> ₹${p.target_2.toLocaleString()}</div>
                   <div style="grid-column: span 2; border-top: 1px dashed var(--border-color); padding-top: 4px; margin-top: 2px; display: flex; justify-content: space-between;">
-                    <span><b>R:R:</b> ${p.risk_reward}</span>
+                    <span><b>R:R:</b> ${escapeHtml(p.risk_reward)}</span>
                     <span><b>RVOL:</b> ${p.rvol}x</span>
                   </div>
                 </div>
@@ -1679,7 +1726,7 @@
                   <span>✅ Auto-Tracked in Paper Ledger (ID #${p.paper_trade_id})</span>
                 </div>
               ` : `
-                <button id="btn-radar-${p.symbol}" onclick="executeRadarPaperTrade('${p.symbol}', '${p.horizon}', '${p.strategy_setup}')" style="width: 100%; background: #10b981; color: white; border: none; border-radius: 6px; padding: 8px; font-size: 12px; font-weight: 700; cursor: pointer; transition: background 0.15s; display: flex; align-items: center; justify-content: center; gap: 6px;">
+                <button id="btn-radar-${escapeHtml(p.symbol)}" onclick="executeRadarPaperTrade('${escapeHtml(p.symbol)}', '${escapeHtml(p.horizon)}', '${escapeHtml(p.strategy_setup)}')" style="width: 100%; background: #10b981; color: white; border: none; border-radius: 6px; padding: 8px; font-size: 12px; font-weight: 700; cursor: pointer; transition: background 0.15s; display: flex; align-items: center; justify-content: center; gap: 6px;">
                   <span>⚡ Track in Paper Ledger (₹10k)</span>
                 </button>
               `}
@@ -1725,6 +1772,15 @@
       }
     }
 
+    function escapeHtml(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
     // Load initial network info & app config
     async function loadConfig() {
       try {
@@ -1739,6 +1795,35 @@
             document.getElementById('header-brand-title').textContent = "Indian Stock Analysis Suite";
           }
           document.getElementById('footer-engine').textContent = cfg.engine || "deterministic";
+          const autoCheck = document.getElementById('auto-scan-check');
+          if (autoCheck && cfg.auto_scan_active !== undefined) {
+            autoCheck.checked = Boolean(cfg.auto_scan_active);
+          }
+        }
+
+        // Load Data Feed & Circuit Breaker status pill
+        try {
+          const [dhRes, regRes] = await Promise.all([
+            fetch('/api/data_health'),
+            fetch('/api/regime')
+          ]);
+          const pill = document.getElementById('system-health-pill');
+          if (pill) {
+            const dh = dhRes.ok ? await dhRes.json() : {};
+            const reg = regRes.ok ? await regRes.json() : {};
+            const wsCount = dh.ws_stream && dh.ws_stream.fresh_ticks_30s ? dh.ws_stream.fresh_ticks_30s : 0;
+            const feedTxt = dh.angel_smartapi_authenticated ? (wsCount ? `Angel WS (${wsCount} ticks)` : 'Angel One Live') : 'Fallback Feed';
+            const regimeTxt = reg.regime || 'NORMAL';
+            const cbTripped = Boolean(dh.circuit_breaker_tripped);
+            pill.textContent = `${feedTxt} · Regime: ${regimeTxt} · CB: ${cbTripped ? 'TRIPPED' : 'ARMED'}`;
+            if (cbTripped) {
+              pill.style.background = 'rgba(239, 68, 68, 0.15)';
+              pill.style.color = '#f87171';
+              pill.style.borderColor = 'rgba(239, 68, 68, 0.4)';
+            }
+          }
+        } catch (dhErr) {
+          console.debug('Data health check skipped:', dhErr);
         }
 
         const netRes = await fetch('/network_info');
@@ -2060,11 +2145,13 @@
       label.textContent = isHidden ? '▼ Hide Strategy Signals' : '▶ Show 30-Strategy Signals';
     }
 
-    async function triggerEODPipeline() {
+    async function triggerEODPipeline(btn) {
       if (!confirm('Run EOD pipeline now?\n\nThis will scan Bharat Trader RS + Alpha Radar and send a Telegram digest.')) return;
-      const btn = event.currentTarget;
-      btn.disabled = true;
-      btn.textContent = '⏳ Running…';
+      const targetBtn = btn || document.querySelector('button[onclick*="triggerEODPipeline"]');
+      if (targetBtn) {
+        targetBtn.disabled = true;
+        targetBtn.textContent = '⏳ Running…';
+      }
       try {
         const res = await fetch('/api/run_eod', { method: 'POST' });
         const d = await res.json();
@@ -2072,8 +2159,10 @@
       } catch (e) {
         alert('EOD pipeline request failed: ' + e.message);
       } finally {
-        btn.disabled = false;
-        btn.textContent = '📡 Run EOD Scan';
+        if (targetBtn) {
+          targetBtn.disabled = false;
+          targetBtn.textContent = '📡 Run EOD Scan';
+        }
       }
     }
 
@@ -2630,14 +2719,14 @@
         debateHtml += `
           <div style="margin-bottom: 10px; border-bottom: 1px dashed var(--border-color); padding-bottom: 8px;">
             <div style="font-weight: 800; color: var(--primary); margin-bottom: 4px;">Round ${rnd.round}</div>
-            <div style="color: #16a34a; margin-bottom: 3px;"><strong>🐂 ${rnd.bull}</strong></div>
-            <div style="color: #dc2626;"><strong>🐻 ${rnd.bear}</strong></div>
+            <div style="color: #16a34a; margin-bottom: 3px;"><strong>🐂 ${escapeHtml(rnd.bull)}</strong></div>
+            <div style="color: #dc2626;"><strong>🐻 ${escapeHtml(rnd.bear)}</strong></div>
           </div>
         `;
       }
       debateHtml += `
         <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 6px;">
-          Synthesis Winner: <strong>${d.debate_winner}</strong> (Bull ${d.bull_score} vs Bear ${d.bear_score}) | Bayesian Edge: <em>${d.bayesian_recall || 'Normal'}</em>
+          Synthesis Winner: <strong>${escapeHtml(d.debate_winner)}</strong> (Bull ${d.bull_score} vs Bear ${d.bear_score}) | Bayesian Edge: <em>${escapeHtml(d.bayesian_recall || 'Normal')}</em>
         </div>
       `;
       document.getElementById('ta-debate-rounds-box').innerHTML = debateHtml;

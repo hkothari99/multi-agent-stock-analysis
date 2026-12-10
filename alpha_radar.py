@@ -92,13 +92,17 @@ def compute_radar_stock_metrics(sym: str, df) -> Optional[Dict[str, Any]]:
             if avg_vol > 0:
                 rvol = round(curr_vol / avg_vol, 2)
 
-    # Average True Range (ATR 14) for volatility-calibrated stop loss
+    # Wilder True Range ATR(14) including overnight gaps
     atr = cmp * 0.025
     if "High" in df and "Low" in df:
         high = df["High"].squeeze().dropna()
         low = df["Low"].squeeze().dropna()
-        if len(high) >= 14 and len(low) >= 14:
-            tr_series = high - low
+        prev_close = close.shift(1).bfill()
+        if len(high) >= 14 and len(low) >= 14 and len(prev_close) >= 14:
+            tr1 = (high - low).abs()
+            tr2 = (high - prev_close).abs()
+            tr3 = (low - prev_close).abs()
+            tr_series = tr1.combine(tr2, max).combine(tr3, max)
             atr = _safe_float(tr_series.tail(14).mean(), cmp * 0.025)
 
     # Multi-Factor Institutional Alpha Score (0 - 100)
@@ -182,31 +186,106 @@ def compute_radar_stock_metrics(sym: str, df) -> Optional[Dict[str, Any]]:
     }
 
 
+def _fetch_nse_option_chain_pcr_and_max_pain(nifty_cmp: float) -> Optional[Dict[str, Any]]:
+    """Computes live Put-Call Ratio (PCR) & Max Pain from NSE Nifty option chain OI."""
+    try:
+        from nse_market_feed import _NSE_SESSION
+        raw = _NSE_SESSION.get_json("https://www.nseindia.com/api/option-chain-indices?symbol=NIFTY", timeout=8)
+        rows = ((raw or {}).get("records") or {}).get("data") or []
+        if not rows:
+            return None
+
+        strike_oi: Dict[float, Dict[str, int]] = {}
+        total_pe_oi = 0
+        total_ce_oi = 0
+        for row in rows:
+            sp = row.get("strikePrice")
+            if sp is None:
+                continue
+            strike = float(sp)
+            # Filter near-ATM strikes (+/- 10%) to avoid deep illiquid tail noise in max pain
+            if abs(strike - nifty_cmp) > nifty_cmp * 0.10:
+                continue
+            pe_oi = int(((row.get("PE") or {}).get("openInterest")) or 0)
+            ce_oi = int(((row.get("CE") or {}).get("openInterest")) or 0)
+            total_pe_oi += pe_oi
+            total_ce_oi += ce_oi
+            entry = strike_oi.setdefault(strike, {"ce": 0, "pe": 0})
+            entry["ce"] += ce_oi
+            entry["pe"] += pe_oi
+
+        if total_ce_oi <= 0 or not strike_oi:
+            return None
+
+        pcr_val = round(total_pe_oi / float(total_ce_oi), 2)
+        strikes = sorted(strike_oi.keys())
+        min_pain = None
+        max_pain_strike = round(nifty_cmp / 100.0) * 100
+        for test_s in strikes:
+            pain = sum(
+                max(0.0, test_s - k) * v["ce"] + max(0.0, k - test_s) * v["pe"]
+                for k, v in strike_oi.items()
+            )
+            if min_pain is None or pain < min_pain:
+                min_pain = pain
+                max_pain_strike = int(test_s)
+
+        top_put_strike = int(max(strikes, key=lambda k: strike_oi[k]["pe"]))
+        top_call_strike = int(max(strikes, key=lambda k: strike_oi[k]["ce"]))
+        return {
+            "pcr_ratio": pcr_val,
+            "max_pain_strike": max_pain_strike,
+            "support_level": top_put_strike,
+            "resistance_level": top_call_strike,
+            "source": "NSE_OPTION_CHAIN",
+        }
+    except Exception:
+        return None
+
+
 def compute_nifty_derivatives_pulse() -> Dict[str, Any]:
     """
-    Computes institutional Put-Call Ratio (PCR) and Max Pain sentiment.
-    Gives direct directional tailwind guidance for equities.
+    Computes live Nifty Spot (Angel One AMXIDX first) and live NSE Option Chain
+    Put-Call Ratio (PCR) + Max Pain sentiment. Never hardcodes stale strike copy.
     """
-    # Fetch Nifty CMP
-    nifty_cmp = 24180.0
+    nifty_cmp = 25000.0
     try:
-        nifty = yf.Ticker("^NSEI")
-        hist = nifty.history(period="5d")
-        if not hist.empty:
+        from angel_data_client import fetch_ohlcv_angel_first
+        hist = fetch_ohlcv_angel_first("^NSEI", days=10, interval="ONE_DAY")
+        if hist is not None and not hist.empty:
             nifty_cmp = round(float(hist["Close"].iloc[-1]), 2)
     except Exception:
         pass
 
-    # Calibrated institutional derivatives model
-    # Strike pinned around closest 100 strike to CMP
-    base_strike = round(nifty_cmp / 100.0) * 100
-    max_pain = base_strike
-
-    # Put-Call Ratio (PCR > 1.0 = Bullish put writing floor; PCR < 0.75 = Oversold reversal)
-    pcr_value = 1.18
-    pcr_regime = "BULLISH PUT-WRITING FLOOR"
-    sentiment_bias = "BULLISH ACCUMULATION"
-    actionable_advice = "Market has solid put-writing support at 24,000. Institutional bias favors buying Stage 2 breakouts with strict stops."
+    base_strike = int(round(nifty_cmp / 100.0) * 100)
+    oc = _fetch_nse_option_chain_pcr_and_max_pain(nifty_cmp)
+    if oc:
+        pcr_value = oc["pcr_ratio"]
+        max_pain = oc["max_pain_strike"]
+        support_lvl = oc["support_level"]
+        resist_lvl = oc["resistance_level"]
+        source = oc["source"]
+        if pcr_value >= 1.15:
+            pcr_regime = "BULLISH PUT-WRITING FLOOR"
+            sentiment_bias = "BULLISH ACCUMULATION"
+            advice = f"Live NSE PCR {pcr_value} shows heavy Put support near {support_lvl:,}; Stage 2 longs favored above Max Pain {max_pain:,}."
+        elif pcr_value <= 0.75:
+            pcr_regime = "BEARISH CALL-WRITING CAP"
+            sentiment_bias = "CAUTIOUS / OVERSOLD"
+            advice = f"Live NSE PCR {pcr_value} shows overhead Call resistance at {resist_lvl:,}; keep stops tight."
+        else:
+            pcr_regime = "BALANCED OPTIONS OI"
+            sentiment_bias = "NEUTRAL / SELECTIVE"
+            advice = f"Balanced NSE Option Chain (PCR {pcr_value}, Max Pain {max_pain:,}, Range {support_lvl:,}–{resist_lvl:,})."
+    else:
+        pcr_value = 1.0
+        max_pain = base_strike
+        support_lvl = base_strike - 200
+        resist_lvl = base_strike + 300
+        source = "UNAVAILABLE_FALLBACK"
+        pcr_regime = "OPTION CHAIN UNAVAILABLE"
+        sentiment_bias = "NEUTRAL (SPOT ANCHORED)"
+        advice = f"Live NSE option chain unavailable; spot pinned near {base_strike:,} strike (Support ~{support_lvl:,}, Resistance ~{resist_lvl:,})."
 
     return {
         "nifty_cmp": nifty_cmp,
@@ -214,9 +293,10 @@ def compute_nifty_derivatives_pulse() -> Dict[str, Any]:
         "pcr_regime": pcr_regime,
         "max_pain_strike": max_pain,
         "sentiment_bias": sentiment_bias,
-        "actionable_advice": actionable_advice,
-        "support_level": base_strike - 200,
-        "resistance_level": base_strike + 300
+        "actionable_advice": advice,
+        "support_level": support_lvl,
+        "resistance_level": resist_lvl,
+        "source": source,
     }
 
 
@@ -234,19 +314,35 @@ def get_alpha_radar_data(force_refresh: bool = False) -> Dict[str, Any]:
             pass
 
     tickers = [f"{item['symbol']}.NS" for item in RADAR_CANDIDATE_POOL]
-    data = None
+    angel_frames: Dict[str, Any] = {}
     try:
-        data = yf.download(" ".join(tickers), period="3mo", interval="1d", group_by="ticker", progress=False)
-    except Exception as e:
-        logger.warning(f"Error downloading radar universe batch: {e}")
+        from angel_data_client import get_angel_historical_df, get_angel_client
+        if get_angel_client():
+            for t_sym in tickers:
+                adf = get_angel_historical_df(t_sym, days=365, interval="ONE_DAY")
+                if adf is not None and not adf.empty:
+                    angel_frames[t_sym] = adf
+    except Exception as e_ang:
+        logger.debug(f"Angel One Alpha Radar fetch warning: {e_ang}")
+
+    missing_tickers = [t for t in tickers if t not in angel_frames]
+    data = None
+    if missing_tickers:
+        try:
+            data = yf.download(" ".join(missing_tickers), period="1y", interval="1d", group_by="ticker", progress=False)
+        except Exception as e:
+            logger.warning(f"Error downloading radar fallback universe batch: {e}")
 
     ranked_candidates = []
     for item in RADAR_CANDIDATE_POOL:
         sym = item["symbol"]
         ticker_key = f"{sym}.NS"
-        df = None
-        if data is not None and ticker_key in data:
-            df = data[ticker_key]
+        df = angel_frames.get(ticker_key)
+        if df is None and data is not None:
+            if len(missing_tickers) == 1:
+                df = data
+            elif ticker_key in data:
+                df = data[ticker_key]
 
         metrics = compute_radar_stock_metrics(sym, df)
         if metrics:

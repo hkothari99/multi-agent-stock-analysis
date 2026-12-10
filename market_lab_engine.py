@@ -24,9 +24,23 @@ from typing import Dict, Any, List, Optional, Tuple
 from datetime import datetime, timezone
 import numpy as np
 import pandas as pd
-import yfinance as yf
+from angel_data_client import fetch_ohlcv_angel_first
 
 logger = logging.getLogger("market_lab_engine")
+
+
+def _period_to_days(period: str) -> int:
+    p = (period or "1y").strip().lower()
+    mapping = {
+        "5d": 10,
+        "1mo": 35,
+        "3mo": 95,
+        "6mo": 185,
+        "1y": 370,
+        "2y": 740,
+        "5y": 1825,
+    }
+    return mapping.get(p, 370)
 
 
 # -----------------------------------------------------------------------------
@@ -39,9 +53,9 @@ def get_statutory_friction_pct(notional: float = 100000.0) -> float:
     stamp = 0.00015  # 0.015% on buy
     txn = 2 * 0.0000297  # NSE turnover charges
     sebi = 2 * 0.000001  # SEBI turnover charges
-    dp = 14.75 / max(notional, 1.0)  # Flat ₹14.75 Dhan/CDSL fee
+    dp = 14.75 / max(notional, 1.0)  # Flat ₹14.75 Dhan/CDSL fee (₹12.50 + 18% GST already included)
     slip = 0.0010    # 0.05% per side execution slippage
-    gst = 0.18 * (brokerage + txn + sebi + dp)
+    gst = 0.18 * (brokerage + txn + sebi)
     return float(brokerage + stt + stamp + txn + sebi + dp + gst + slip)
 
 
@@ -392,11 +406,12 @@ def run_market_lab_backtest(
 
     logger.info(f"Running Market-Lab 24-strategy backtest for {len(symbols)} symbols over {period} (exit={exit_mode})...")
 
-    # Fetch Nifty benchmark
+    days = _period_to_days(period)
+
+    # Fetch Nifty benchmark (Angel One SmartAPI primary, Yahoo fallback)
     nifty_df = None
     try:
-        nifty = yf.Ticker("^NSEI")
-        nifty_df = nifty.history(period=period)
+        nifty_df = fetch_ohlcv_angel_first("^NSEI", days=days)
     except Exception as e:
         logger.warning(f"Could not fetch ^NSEI: {e}")
 
@@ -424,12 +439,10 @@ def run_market_lab_backtest(
     }
 
     for sym in symbols:
-        clean_s = sym.strip().upper()
-        ticker_s = clean_s if ("." in clean_s or clean_s.startswith("^")) else f"{clean_s}.NS"
+        clean_s = sym.strip().upper().replace(".NS", "").replace(".BO", "")
         try:
-            t = yf.Ticker(ticker_s)
-            hist = t.history(period=period)
-            if hist.empty or len(hist) < 60:
+            hist = fetch_ohlcv_angel_first(clean_s, days=days)
+            if hist is None or hist.empty or len(hist) < 60:
                 continue
 
             f = extract_swing_features(hist, nifty_df)
@@ -532,12 +545,10 @@ def scan_live_market_lab_setups(symbols: List[str]) -> List[Dict[str, Any]]:
     active_setups = []
 
     for sym in symbols:
-        clean_s = sym.strip().upper()
-        ticker_s = clean_s if ("." in clean_s or clean_s.startswith("^")) else f"{clean_s}.NS"
+        clean_s = sym.strip().upper().replace(".NS", "").replace(".BO", "")
         try:
-            t = yf.Ticker(ticker_s)
-            hist = t.history(period="1y")
-            if hist.empty or len(hist) < 50:
+            hist = fetch_ohlcv_angel_first(clean_s, days=365)
+            if hist is None or hist.empty or len(hist) < 50:
                 continue
 
             f = extract_swing_features(hist)

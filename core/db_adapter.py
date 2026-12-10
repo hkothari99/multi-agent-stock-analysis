@@ -20,13 +20,23 @@ import json
 import base64
 import sqlite3
 import logging
+import threading
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 import requests
 
 logger = logging.getLogger("db_adapter")
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-_SHARED_SESSION = requests.Session()
+_THREAD_LOCAL = threading.local()
+
+
+def _get_http_session() -> requests.Session:
+    """Thread-local HTTP session for safe concurrent Turso Hrana requests under multi-threaded WSGI."""
+    sess = getattr(_THREAD_LOCAL, "http_session", None)
+    if sess is None:
+        sess = requests.Session()
+        _THREAD_LOCAL.http_session = sess
+    return sess
 
 
 def _ensure_env_loaded():
@@ -385,7 +395,7 @@ class TursoHttpConnection:
             payload["baton"] = self._baton
 
         target_url = self._sticky_url if (use_baton and self._baton) else self.pipeline_url
-        resp = _SHARED_SESSION.post(target_url, headers=headers, json=payload, timeout=self.timeout)
+        resp = _get_http_session().post(target_url, headers=headers, json=payload, timeout=self.timeout)
         if resp.status_code >= 400:
             raise sqlite3.OperationalError(f"Turso HTTP {resp.status_code}: {resp.text[:300]}")
 

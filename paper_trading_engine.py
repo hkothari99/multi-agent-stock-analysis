@@ -472,6 +472,10 @@ def init_paper_trading_db():
         ("day_low", "REAL"),
         ("price_source", "TEXT DEFAULT 'YFINANCE'"),
         ("price_updated_at", "TEXT"),
+        ("partial_t1_booked", "INTEGER DEFAULT 0"),
+        ("partial_t1_qty", "INTEGER DEFAULT 0"),
+        ("partial_t1_pnl", "REAL DEFAULT 0.0"),
+        ("partial_t1_gross", "REAL DEFAULT 0.0"),
     ]
     for col_name, col_def in trade_alter_cols:
         try:
@@ -782,15 +786,24 @@ def log_paper_trade(
     if not sym.startswith("TEST"):
         try:
             from pre_trade_discipline_gate import default_discipline_gate
+            _gate_cb = None
+            try:
+                from core.db_adapter import is_isolated_test_context as _iso_ctx
+                if not _iso_ctx(get_db_path()):
+                    from signals_tracker import check_circuit_breaker
+                    _cb_t, _cb_r = check_circuit_breaker()
+                    _gate_cb = {"is_tripped": bool(_cb_t), "in_cooldown": False, "reason": _cb_r}
+            except Exception:
+                pass
             gate_eval = default_discipline_gate.evaluate_candidate({
                 "symbol": sym,
-                "strategy_name": strategy_name,
+                "strategy": strategy_name,
                 "horizon": horizon,
                 "entry_price": entry_price,
                 "stop_loss": stop_loss,
                 "target_1": target_1,
                 "confidence": confidence
-            })
+            }, circuit_breaker_status=_gate_cb)
             if gate_eval.get("decision") == "NO_GO":
                 violations = "; ".join(gate_eval.get("violations", []))
                 logger.warning(f"Pre-Trade Discipline Gate VETO on {sym}: {violations}. Trade rejected.")
@@ -893,7 +906,7 @@ def log_paper_trade(
 
         sec_name = get_sector_for_symbol(sym)
         sec_tailwind = get_sector_tailwind_score(sym)
-        mrs = float(sec_tailwind.get("mansfield_rs_pct", 0.0))
+        mrs = float(sec_tailwind.get("mansfield_rs", 0.0))
         quadrant = sec_tailwind.get("quadrant", "NEUTRAL")
 
         log_trade_entry(
@@ -978,9 +991,9 @@ def _resolve_intraday_bar_sequence(
         return result
 
     try:
-        import yfinance as yf
-        bars = yf.Ticker(f"{symbol}.NS").history(period="5d", interval="5m")
-        if not bars.empty:
+        from angel_data_client import fetch_ohlcv_angel_first
+        bars = fetch_ohlcv_angel_first(f"{symbol}.NS", days=5, interval="FIVE_MINUTE")
+        if bars is not None and not bars.empty:
             idx_ist = bars.index.tz_convert("Asia/Kolkata") if bars.index.tzinfo else bars.index
             bars = bars.copy()
             bars["_ist_ts"] = idx_ist
@@ -1071,8 +1084,8 @@ def evaluate_swing_momentum_continuation(
             out["rationale"] = "Synthetic test symbol without live price history"
             return out
         try:
-            import yfinance as yf
-            hist_df = yf.Ticker(f"{clean_sym}.NS").history(period="6mo")
+            from angel_data_client import fetch_ohlcv_angel_first
+            hist_df = fetch_ohlcv_angel_first(f"{clean_sym}.NS", days=190, interval="ONE_DAY")
         except Exception as e:
             out["rationale"] = f"History fetch failed: {e}"
             return out
@@ -1277,7 +1290,9 @@ def update_paper_trades_live(
     cursor.execute("""
     SELECT id, symbol, horizon, strategy_name, entry_price, quantity, stop_loss, target_1, target_2,
            timestamp, notes, trigger_stage, COALESCE(expiry_days, 0), COALESCE(rollover_count, 0),
-           current_price, COALESCE(price_source, 'YFINANCE'), price_updated_at
+           current_price, COALESCE(price_source, 'YFINANCE'), price_updated_at,
+           COALESCE(partial_t1_booked, 0), COALESCE(partial_t1_qty, 0),
+           COALESCE(partial_t1_pnl, 0.0), COALESCE(partial_t1_gross, 0.0)
     FROM paper_trades WHERE status = 'OPEN'
     """)
     open_trades = cursor.fetchall()
@@ -1317,7 +1332,7 @@ def update_paper_trades_live(
     ist_ts = now_ist.isoformat()
 
     for trade in open_trades:
-        tid, sym, horizon, strat, entry, qty, sl, t1, t2, ts_str, notes, curr_stage, db_expiry, roll_cnt, prev_cmp, prev_src, prev_upd = trade
+        tid, sym, horizon, strat, entry, qty, sl, t1, t2, ts_str, notes, curr_stage, db_expiry, roll_cnt, prev_cmp, prev_src, prev_upd, p_t1_booked, p_t1_qty, p_t1_pnl, p_t1_gross = trade
         bar = fetched_ohlc.get(sym) or fetched_ohlc.get(f"{sym}.NS") or {}
         incoming_src = str(bar.get("source") or ("EXPLICIT_OVERRIDE" if day_ohlc is None else "DAY_OHLC"))
         curr_price = float(live_prices.get(sym) or bar.get("ltp") or bar.get("close") or entry)
@@ -1497,9 +1512,31 @@ def update_paper_trades_live(
                     trail_note = f"{src_tag} · Stop trailed to breakeven @ ₹{new_sl:.2f}"
 
                 if not should_exit:
-                    if new_sl > (sl or 0.0) or curr_stage != "TARGET_1_HIT":
+                    scale_note = ""
+                    if not p_t1_booked and qty >= 2:
+                        scale_qty = qty // 2
+                        rem_qty = qty - scale_qty
+                        fill_t1 = max(float(t1), float(entry))
+                        p_gross, _p_fric, _p_tax, _p_dp, p_net = calculate_paper_trade_pnl(entry, fill_t1, scale_qty, horizon)
+                        rem_pos_val = round(rem_qty * entry, 2)
+                        cursor.execute("""
+                        UPDATE paper_trades
+                        SET quantity = ?, position_value = ?, partial_t1_booked = 1,
+                            partial_t1_qty = ?, partial_t1_pnl = ?, partial_t1_gross = ?
+                        WHERE id = ?
+                        """, (rem_qty, rem_pos_val, scale_qty, p_net, p_gross, tid))
+                        p_t1_booked = 1
+                        p_t1_qty = scale_qty
+                        p_t1_pnl = p_net
+                        p_t1_gross = p_gross
+                        qty = rem_qty
+                        scale_note = f"Booked 50% ({scale_qty} sh @ ₹{fill_t1:.2f}, +₹{p_net:.2f} locked, ₹{round(scale_qty * entry, 0):,.0f} cash freed) · "
+                        logger.info(f"[PAPER T1 SCALE-OUT #{tid}] {sym}: Sold {scale_qty} sh @ ₹{fill_t1:.2f} | Net +₹{p_net:.2f} | Runner {rem_qty} sh")
+
+                    if new_sl > (sl or 0.0) or curr_stage != "TARGET_1_HIT" or scale_note:
                         existing_notes = str(notes or "")
-                        combined_notes = f"{existing_notes} | {trail_note}" if trail_note not in existing_notes else existing_notes
+                        full_note = f"{scale_note}{trail_note}"
+                        combined_notes = f"{existing_notes} | {full_note}" if full_note not in existing_notes else existing_notes
                         cursor.execute("""
                         UPDATE paper_trades SET stop_loss = ?, notes = ?, trigger_stage = ?
                         WHERE id = ?
@@ -1521,7 +1558,13 @@ def update_paper_trades_live(
         # Handle Exit
         if should_exit:
             gross, friction, tax, dp, net = calculate_paper_trade_pnl(entry, exit_fill_price, qty, horizon)
-            pnl_pct = round(((exit_fill_price - entry) / entry) * 100, 2)
+            if p_t1_booked and p_t1_qty > 0:
+                gross = round(gross + float(p_t1_gross or 0.0), 2)
+                net = round(net + float(p_t1_pnl or 0.0), 2)
+                orig_cost = max(entry * (qty + int(p_t1_qty)), 1.0)
+                pnl_pct = round((net / orig_cost) * 100.0, 2)
+            else:
+                pnl_pct = round(((exit_fill_price - entry) / entry) * 100, 2)
             new_status = "CLOSED"
             close_note = f"Closed via {exit_reason} on Market Day {elapsed_days}/{max_hold_days}"
             existing_notes = str(notes or "")
@@ -1897,14 +1940,16 @@ def reconcile_paper_trades_day_ohlc(
                     d_ptr += timedelta(days=1)
 
                 if missed_trading_dates:
-                    import yfinance as yf
+                    from angel_data_client import fetch_ohlcv_angel_first
                     hist_cache = {}
                     for sym in open_syms:
                         try:
-                            df_m = yf.Ticker(f"{sym}.NS").history(period="1mo")
-                            if not df_m.empty:
+                            df_m = fetch_ohlcv_angel_first(f"{sym}.NS", days=35, interval="ONE_DAY")
+                            if df_m is not None and not df_m.empty:
                                 df_m = df_m.copy()
-                                df_m.index = df_m.index.tz_localize(None).strftime("%Y-%m-%d")
+                                if getattr(df_m.index, "tz", None) is not None:
+                                    df_m.index = df_m.index.tz_localize(None)
+                                df_m.index = df_m.index.strftime("%Y-%m-%d")
                                 hist_cache[sym] = df_m
                         except Exception:
                             pass
@@ -1920,7 +1965,7 @@ def reconcile_paper_trades_day_ohlc(
                                     "low": float(row_m["Low"]),
                                     "close": float(row_m["Close"]),
                                     "ltp": float(row_m["Close"]),
-                                    "source": "YFINANCE_CATCHUP",
+                                    "source": "ANGEL_CATCHUP",
                                 }
                         if day_map:
                             exits_d = update_paper_trades_live(
@@ -2043,7 +2088,8 @@ def get_paper_trading_summary(include_test_trades: bool = False) -> Dict[str, An
     open_trades = [t for t in all_trades if t["status"] == "OPEN"]
     closed_trades = [t for t in all_trades if t["status"] == "CLOSED"]
 
-    realized_net_pnl = sum([t["net_pnl"] for t in closed_trades])
+    partial_open_realized = sum([float(t.get("partial_t1_pnl") or 0.0) for t in open_trades])
+    realized_net_pnl = round(sum([t["net_pnl"] for t in closed_trades]) + partial_open_realized, 2)
     unrealized_net_pnl = sum([
         round(((t["current_price"] or t["entry_price"]) - t["entry_price"]) * t["quantity"], 2)
         for t in open_trades

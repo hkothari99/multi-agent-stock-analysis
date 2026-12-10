@@ -46,7 +46,7 @@ class PreTradeDisciplineGate:
         Evaluates a single swing candidate against all 5 gates.
         """
         symbol = str(candidate.get("symbol", "")).upper()
-        strategy = str(candidate.get("strategy", ""))
+        strategy = str(candidate.get("strategy") or candidate.get("strategy_name") or "").strip()
         entry_price = float(candidate.get("entry_price") or candidate.get("entry") or 0.0)
         stop_loss = float(candidate.get("stop_loss") or candidate.get("sl") or 0.0)
         target_1 = float(candidate.get("target_1") or candidate.get("target") or 0.0)
@@ -86,11 +86,17 @@ class PreTradeDisciplineGate:
 
         # Safety check: Single position allocation cap (max 20% of capital)
         if position_value > self.portfolio_capital * 0.20:
-            recommended_shares = max(1, math.floor((self.portfolio_capital * 0.20) / entry_price))
-            position_value = recommended_shares * entry_price
-            actual_risk_dollars = recommended_shares * risk_per_share
-            actual_risk_pct = round((actual_risk_dollars / self.portfolio_capital) * 100.0, 2)
-            warnings.append(f"Position value capped at 20% portfolio size (₹{position_value:.2f}).")
+            capped_shares = math.floor((self.portfolio_capital * 0.20) / entry_price)
+            if capped_shares <= 0:
+                violations.append(
+                    f"Single share price (₹{entry_price:.2f}) exceeds 20% max allocation cap (₹{self.portfolio_capital * 0.20:.2f})."
+                )
+            else:
+                recommended_shares = capped_shares
+                position_value = recommended_shares * entry_price
+                actual_risk_dollars = recommended_shares * risk_per_share
+                actual_risk_pct = round((actual_risk_dollars / self.portfolio_capital) * 100.0, 2)
+                warnings.append(f"Position value capped at 20% portfolio size (₹{position_value:.2f}).")
 
         # Gate 3: Max Open Positions & Sector Exposure
         open_pos = open_positions or []
@@ -101,11 +107,12 @@ class PreTradeDisciplineGate:
         if any(p.get("symbol", "").upper() == symbol for p in open_pos):
             violations.append(f"Open position already active for {symbol}. Pyramiding only permitted after T1 scale-out.")
 
-        # Sector concentration check
-        if sector != "Unknown" and open_pos:
-            sector_pos_count = sum(1 for p in open_pos if p.get("sector") == sector)
+        # Sector concentration check (case-insensitive)
+        if sector and sector.lower() != "unknown" and open_pos:
+            sec_lower = sector.strip().lower()
+            sector_pos_count = sum(1 for p in open_pos if str(p.get("sector", "")).strip().lower() == sec_lower)
             sector_exposure_pct = ((sector_pos_count + 1) / max(len(open_pos) + 1, 1)) * 100.0
-            if sector_exposure_pct > MAX_SECTOR_CONCENTRATION_PCT and len(open_pos) >= 4:
+            if sector_exposure_pct > MAX_SECTOR_CONCENTRATION_PCT and len(open_pos) >= 2:
                 warnings.append(f"Sector {sector} concentration ({sector_exposure_pct:.1f}%) exceeds {MAX_SECTOR_CONCENTRATION_PCT}% target.")
 
         # Gate 4: Market Regime Gate

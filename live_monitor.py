@@ -51,7 +51,7 @@ def get_open_positions() -> List[Dict[str, Any]]:
         conn.row_factory = sqlite3.Row
         cur = conn.cursor()
         cur.execute("""
-            SELECT id, symbol, entry_price, quantity, stop_loss, target_1, target_2,
+            SELECT id, symbol, horizon, entry_price, quantity, stop_loss, target_1, target_2,
                    current_price, trigger_stage, status, allocated_capital
             FROM paper_trades
             WHERE status = 'OPEN' AND symbol NOT LIKE 'TEST%'
@@ -62,34 +62,22 @@ def get_open_positions() -> List[Dict[str, Any]]:
 
 
 def fetch_live_ltps(symbols: List[str]) -> Dict[str, float]:
-    """Fetch live LTP for symbols using Angel One batch quotes or Yahoo Finance fallback."""
+    """Fetch live LTP via SmartWebSocketV2 / Angel One Batch Quotes first, Yahoo fallback."""
     ltps = {}
     clean_syms = list(set([s.replace(".NS", "").upper() for s in symbols]))
+    if not clean_syms:
+        return ltps
 
-    # 1. Angel One SmartAPI Batch Mode (<200ms)
+    # 1. Angel One SmartWebSocketV2 + Batch Quotes singleton (<200ms)
     try:
-        from angel_data_client import AngelOneReadOnlyMarketClient
-        client = AngelOneReadOnlyMarketClient()
-        batch_quotes = client.get_batch_quotes(clean_syms)
+        from angel_data_client import get_realtime_batch_ohlc
+        batch_ohlc = get_realtime_batch_ohlc(clean_syms)
         for s in clean_syms:
-            q = batch_quotes.get(s) or batch_quotes.get(f"{s}.NS")
+            q = batch_ohlc.get(s) or batch_ohlc.get(f"{s}.NS")
             if q and q.get("ltp", 0.0) > 0:
                 ltps[s] = float(q.get("ltp"))
     except Exception as e:
         logger.warning(f"Angel One batch LTP fetch exception: {e}")
-
-    # 2. Yahoo Finance fallback for any missing symbols
-    missing = [s for s in clean_syms if s not in ltps]
-    if missing:
-        try:
-            import yfinance as yf
-            for s in missing:
-                ticker_sym = f"{s}.NS"
-                df = yf.Ticker(ticker_sym).history(period="1d")
-                if not df.empty:
-                    ltps[s] = float(df["Close"].iloc[-1])
-        except Exception as e:
-            logger.warning(f"Yahoo Finance LTP fallback error: {e}")
 
     return ltps
 
@@ -118,12 +106,18 @@ def evaluate_positions_and_alert(dry_run: bool = False) -> Dict[str, Any]:
                 continue
 
             trade_id = pos["id"]
-            entry_p = pos["entry_price"]
-            sl = pos["stop_loss"]
-            t1 = pos["target_1"]
-            t2 = pos["target_2"]
-            qty = pos["quantity"]
+            horizon = (pos.get("horizon") or "swing").lower()
+            entry_p = float(pos.get("entry_price") or 0.0)
+            sl = pos.get("stop_loss")
+            t1 = pos.get("target_1")
+            t2 = pos.get("target_2")
+            qty = int(pos.get("quantity") or 0)
             curr_stage = pos.get("trigger_stage") or "ACTIVE"
+            if entry_p <= 0 or qty <= 0 or sl is None or t1 is None or t2 is None:
+                continue
+            sl = float(sl)
+            t1 = float(t1)
+            t2 = float(t2)
 
             pnl_pct = ((ltp - entry_p) / entry_p) * 100
 
@@ -147,7 +141,7 @@ def evaluate_positions_and_alert(dry_run: bool = False) -> Dict[str, Any]:
                 triggers.append(trigger_data)
 
                 # Close trade in DB
-                gross_pnl, brok, stt, dp, net_pnl = calculate_paper_trade_pnl(entry_p, ltp, qty, "swing")
+                gross_pnl, brok, stt, dp, net_pnl = calculate_paper_trade_pnl(entry_p, ltp, qty, horizon)
                 pnl_ret = round((net_pnl / (entry_p * qty)) * 100.0, 2) if (entry_p * qty) > 0 else 0.0
                 now_str = datetime.now(timezone.utc).isoformat()
                 cur.execute("""
@@ -166,14 +160,27 @@ def evaluate_positions_and_alert(dry_run: bool = False) -> Dict[str, Any]:
                     WHERE id = ?
                 """, (ltp, now_str, gross_pnl, stt, brok, dp, net_pnl, pnl_ret, trade_id))
 
+                try:
+                    from memory.trading_memory import log_trade_outcome
+                    from signals_tracker import record_trade_reflection
+                    log_trade_outcome(trade_id=trade_id, symbol=sym, exit_price=ltp, net_pnl_pct=pnl_ret, exit_reason="TARGET_2_HIT")
+                    record_trade_reflection(symbol=sym, horizon=horizon, outcome="TARGET_2_HIT", entry=entry_p, exit_price=ltp, pnl_pct=pnl_ret)
+                except Exception:
+                    pass
+
                 alert_text = format_live_trigger_alert(
                     sym, "T2_HIT", ltp, entry_p, t1, t2, sl, pnl_pct, qty
                 )
                 send_telegram_message(alert_text, dry_run=dry_run)
 
-            # ── Check Target 1 (50% scale-out & Breakeven SL) ─────────────────
+            # ── Check Target 1 (+0.5% friction-shield SL ratchet) ──────────────
             elif ltp >= t1 and curr_stage != "TARGET_1_HIT":
-                logger.info(f"🎯 {sym} hit TARGET 1! LTP: {ltp} >= T1: {t1} -> Ratchet SL to Breakeven")
+                new_sl = round(entry_p * 1.005, 2)
+                if t2 > t1 and ltp >= t1 + 0.25 * (t2 - t1):
+                    new_sl = max(new_sl, round(entry_p * 1.005, 2))
+                else:
+                    new_sl = round(entry_p, 2)
+                logger.info(f"🎯 {sym} hit TARGET 1! LTP: {ltp} >= T1: {t1} -> Ratchet SL to ₹{new_sl}")
                 trigger_data = {
                     "symbol": sym,
                     "type": "T1_HIT",
@@ -181,22 +188,21 @@ def evaluate_positions_and_alert(dry_run: bool = False) -> Dict[str, Any]:
                     "entry_price": entry_p,
                     "target_1": t1,
                     "target_2": t2,
-                    "stop_loss": entry_p,  # Trailed to breakeven
+                    "stop_loss": new_sl,
                     "pnl_pct": pnl_pct,
                     "qty": qty
                 }
                 triggers.append(trigger_data)
 
-                # Ratchet Stop Loss to Entry Price (Breakeven) & update stage
                 cur.execute("""
                     UPDATE paper_trades
                     SET stop_loss = ?,
                         trigger_stage = 'TARGET_1_HIT'
                     WHERE id = ?
-                """, (entry_p, trade_id))
+                """, (new_sl, trade_id))
 
                 alert_text = format_live_trigger_alert(
-                    sym, "T1_HIT", ltp, entry_p, t1, t2, entry_p, pnl_pct, qty
+                    sym, "T1_HIT", ltp, entry_p, t1, t2, new_sl, pnl_pct, qty
                 )
                 send_telegram_message(alert_text, dry_run=dry_run)
 
@@ -217,7 +223,7 @@ def evaluate_positions_and_alert(dry_run: bool = False) -> Dict[str, Any]:
                 triggers.append(trigger_data)
 
                 # Close trade in DB
-                gross_pnl, brok, stt, dp, net_pnl = calculate_paper_trade_pnl(entry_p, ltp, qty, "swing")
+                gross_pnl, brok, stt, dp, net_pnl = calculate_paper_trade_pnl(entry_p, ltp, qty, horizon)
                 pnl_ret = round((net_pnl / (entry_p * qty)) * 100.0, 2) if (entry_p * qty) > 0 else 0.0
                 now_str = datetime.now(timezone.utc).isoformat()
                 cur.execute("""
@@ -235,6 +241,14 @@ def evaluate_positions_and_alert(dry_run: bool = False) -> Dict[str, Any]:
                         trigger_stage = 'STOPPED_OUT'
                     WHERE id = ?
                 """, (ltp, now_str, gross_pnl, stt, brok, dp, net_pnl, pnl_ret, trade_id))
+
+                try:
+                    from memory.trading_memory import log_trade_outcome
+                    from signals_tracker import record_trade_reflection
+                    log_trade_outcome(trade_id=trade_id, symbol=sym, exit_price=ltp, net_pnl_pct=pnl_ret, exit_reason="STOP_LOSS_HIT")
+                    record_trade_reflection(symbol=sym, horizon=horizon, outcome="STOP_LOSS_HIT", entry=entry_p, exit_price=ltp, pnl_pct=pnl_ret)
+                except Exception:
+                    pass
 
                 alert_text = format_live_trigger_alert(
                     sym, "SL_HIT", ltp, entry_p, t1, t2, sl, pnl_pct, qty
