@@ -49,7 +49,9 @@ def detect_llm_provider() -> str:
     return "deterministic"
 
 
-SYSTEM_PROMPT = """You are an elite Indian equity analysis panel consisting of 5 specialists and a Chief Judge.
+SYSTEM_PROMPT = """You are an elite Indian equity analysis panel consisting of 5 specialists and a Chief Judge, fed by an upstream Sector Radar agent.
+Upstream Signal:
+- Sector Radar: detects which NSE sectors are currently going up (live NSE sectoral % change, advance/decline breadth & Mansfield RS) and passes `sector_agent_signal` in the evidence bundle. Respect sector tailwind/headwind warnings explicitly.
 Specialists:
 1. Bull: argues the highest-conviction reasons to buy.
 2. Bear: argues the principal risks and reasons to avoid.
@@ -290,7 +292,10 @@ def evaluate_with_llm(
                         "bear_score": bear_s,
                         "net": net,
                         "grounded": is_grounded,
-                        "untraced_figures": untraced
+                        "untraced_figures": untraced,
+                        "sector_name": (evidence.get("sector_agent_signal") or {}).get("sector_name"),
+                        "sector_going_up": bool((evidence.get("sector_agent_signal") or {}).get("sector_going_up", False)),
+                        "sector_status": (evidence.get("sector_agent_signal") or {}).get("status", "NEUTRAL"),
                     },
                     "horizons": {
                         "intraday": {

@@ -429,6 +429,15 @@ def format_buy_signal_message(v: Dict[str, Any]) -> str:
     except Exception:
         pass
 
+    if v.get("sector_agent_signal"):
+        sa = v["sector_agent_signal"]
+        sec_icon = "🚀" if sa.get("sector_going_up") else ("⚠️" if sa.get("status") == "GOING_DOWN" else "🧭")
+        inst_badges.append(
+            f"{sec_icon} <b>Sector Radar ({sa.get('sector_name', 'N/A')}):</b> "
+            f"{sa.get('status', 'NEUTRAL')} ({sa.get('intraday_chg_pct', 0.0):+.2f}% today · "
+            f"{sa.get('breadth_advances', 0)}A/{sa.get('breadth_declines', 0)}D)"
+        )
+
     msg_lines = [
         "🟢🟢🟢 <b>PRIORITY BUY RECOMMENDATION</b> 🟢🟢🟢",
         f"🎯 <b>{symbol} — {name}</b> ({cap} Cap)",
@@ -558,6 +567,7 @@ global_state = {
         "top_pick": None  # {symbol, confidence, price, day_change_pct}
     },
     "agents": {
+        "sector_agent": {"status": "offline", "stat1_name": "Rising", "stat1_val": "0", "stat2_name": "Top sector", "stat2_val": "N/A"},
         "scout": {"status": "offline", "stat1_name": "Scanned", "stat1_val": "0", "stat2_name": "Shortlisted", "stat2_val": "0"},
         "technician": {"status": "offline", "stat1_name": "Analyzed", "stat1_val": "0", "stat2_name": "Avg RVOL", "stat2_val": "0.0x"},
         "fundamentalist": {"status": "offline", "stat1_name": "Covered", "stat1_val": "0", "stat2_name": "Avg upside", "stat2_val": "0.0%"},
@@ -586,8 +596,12 @@ def reset_state_for_run(mode: str):
             "top_pick": None
         }
         for agent_key, a in global_state["agents"].items():
-            if agent_key == "scout":
+            if agent_key == "sector_agent":
                 a["status"] = "working"
+                a["stat1_val"] = "0"
+                a["stat2_val"] = "Scanning..."
+            elif agent_key == "scout":
+                a["status"] = "standby"
                 a["stat1_val"] = "0"
                 a["stat2_val"] = "0"
             else:
@@ -630,11 +644,35 @@ def run_agent_pipeline(mode: str, is_routine_auto_scan: bool = False):
     engine_name = detect_llm_provider()
 
     try:
-        # Phase 1: Scout Agent
+        # Phase 0: Upstream Sector Momentum Agent (Checks which sectors are going up & passes to all agents)
+        with state_lock:
+            global_state["agents"]["sector_agent"]["status"] = "working"
+            for k in ["scout", "technician", "fundamentalist", "newsdesk", "bull", "bear", "judge", "messenger"]:
+                global_state["agents"][k]["status"] = "standby"
+
+        from sector_momentum_agent import SectorMomentumAgent
+        sec_agent = SectorMomentumAgent()
+        try:
+            sector_brief = sec_agent.run(
+                force_refresh=(mode == "live" and not is_routine_auto_scan),
+                include_tickers=(mode == "live"),
+            )
+        except Exception as e_sa:
+            logger.debug(f"SectorMomentumAgent fallback in pipeline: {e_sa}")
+            sector_brief = {"rising_count": 0, "top_rising_sector": "N/A", "rising_sectors": [], "by_sector": {}, "rising_sector_tickers": []}
+
+        with state_lock:
+            global_state["agents"]["sector_agent"]["stat1_val"] = str(sector_brief.get("rising_count", 0))
+            global_state["agents"]["sector_agent"]["stat2_val"] = str(sector_brief.get("top_rising_sector", "N/A"))[:22]
+            global_state["agents"]["sector_agent"]["status"] = "done"
+            global_state["kpis"]["rising_sectors"] = [
+                {"sector": s.get("sector"), "pct": s.get("percent_change"), "adv": s.get("advances"), "dec": s.get("declines")}
+                for s in (sector_brief.get("rising_sectors") or [])[:4]
+            ]
+
+        # Phase 1: Scout Agent (receives rising_sector_tickers from Sector Radar)
         with state_lock:
             global_state["agents"]["scout"]["status"] = "working"
-            for k in ["technician", "fundamentalist", "newsdesk", "bull", "bear", "judge", "messenger"]:
-                global_state["agents"][k]["status"] = "standby"
 
         shortlisted_bundles = []
         scanned_count = 0
@@ -643,6 +681,10 @@ def run_agent_pipeline(mode: str, is_routine_auto_scan: bool = False):
             # Load offline demo files
             time.sleep(AGENT_DELAY)
             demo_bundles = load_demo_data(DEMO_DIR)
+            for b in demo_bundles:
+                b["sector_agent_signal"] = sec_agent.get_stock_sector_signal(
+                    b.get("symbol", ""), sector_brief=sector_brief, fallback_sector_hint=b.get("sector")
+                )
             scanned_count = len(demo_bundles) * 3
             shortlisted_bundles = demo_bundles
             with state_lock:
@@ -651,7 +693,7 @@ def run_agent_pipeline(mode: str, is_routine_auto_scan: bool = False):
                 global_state["kpis"]["universe_scanned"] = scanned_count
                 global_state["kpis"]["in_debate"] = len(shortlisted_bundles)
         else:
-            # Live mode with two-stage fast screening
+            # Live mode with two-stage fast screening + rising sector leaders
             def scout_callback(status_type, symbol, current, total):
                 with state_lock:
                     global_state["agents"]["scout"]["stat1_val"] = str(current)
@@ -660,12 +702,17 @@ def run_agent_pipeline(mode: str, is_routine_auto_scan: bool = False):
             shortlisted_bundles, scanned_count = fetch_and_screen_universe(
                 UNIVERSE_PATH,
                 shortlist_per_bucket=SHORTLIST_PER_BUCKET,
-                progress_callback=scout_callback
+                progress_callback=scout_callback,
+                sector_brief=sector_brief,
             )
 
             # Failsafe: Guarantee panel always has high-conviction candidates to debate
             if not shortlisted_bundles:
                 demo_bundles = load_demo_data(DEMO_DIR)
+                for b in demo_bundles:
+                    b["sector_agent_signal"] = sec_agent.get_stock_sector_signal(
+                        b.get("symbol", ""), sector_brief=sector_brief, fallback_sector_hint=b.get("sector")
+                    )
                 shortlisted_bundles = demo_bundles
                 scanned_count = len(demo_bundles) * 3
 
@@ -757,6 +804,7 @@ def run_agent_pipeline(mode: str, is_routine_auto_scan: bool = False):
                 "quant_strategies": quant_strats_list,
                 "triggered_strategies": triggered_names[:5],
                 "strategy_confluence": f"{len(triggered_names)}/{len(quant_strats_list)}",
+                "sector_agent_signal": bundle.get("sector_agent_signal"),
                 "telegram_sent": False
             }
             evaluated_verdicts.append(verdict_item)
@@ -1144,6 +1192,16 @@ def analyze_stock():
 
     if not bundle:
         return jsonify({"error": f"Could not find or fetch data for '{ticker}'. Please check company name or symbol."}), 404
+
+    try:
+        from sector_momentum_agent import SectorMomentumAgent
+        _sec_ag = SectorMomentumAgent()
+        _sec_brief = _sec_ag.run(include_tickers=False)
+        bundle["sector_agent_signal"] = _sec_ag.get_stock_sector_signal(
+            bundle["symbol"], sector_brief=_sec_brief, fallback_sector_hint=bundle.get("sector")
+        )
+    except Exception:
+        pass
 
     eval_result, used_engine = evaluate_with_llm(bundle)
     deep_teardown = tear_apart_company(bundle)
@@ -1657,6 +1715,7 @@ def enforce_global_security_gate():
         "/api/market_lab_backtest",
         "/api/market_lab_scan",
         "/api/regime",
+        "/api/sector_agent",
         "/performance",
         "/weekly_report",
         "/api/alpha_radar",
@@ -3207,6 +3266,19 @@ def sector_rotation_route():
     from sector_rotation import get_sector_rotation_heatmap
     force_refresh = request.args.get("refresh", "false").lower() == "true"
     data = get_sector_rotation_heatmap(force_refresh=force_refresh)
+    return jsonify(sanitize_floats(data))
+
+
+@app.route("/api/sector_agent", methods=["GET"])
+def api_sector_agent():
+    """
+    Runs the dedicated single-purpose Sector Momentum Agent (Sector Radar):
+    returns which NSE sectors are currently going up, live A/D breadth, Mansfield RS,
+    and rising-sector stock candidates fed into downstream agents.
+    """
+    from sector_momentum_agent import SectorMomentumAgent
+    force_refresh = request.args.get("refresh", "false").lower() == "true"
+    data = SectorMomentumAgent().run(force_refresh=force_refresh)
     return jsonify(sanitize_floats(data))
 
 

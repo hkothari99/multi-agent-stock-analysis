@@ -819,6 +819,11 @@ def log_paper_trade(
         return existing[0]
 
     # Sector Tailwind Gate: block catching falling knives in LAGGING sectors during live swing runs
+    try:
+        from core.db_adapter import is_isolated_test_context
+    except Exception:
+        is_isolated_test_context = lambda _p: False
+
     should_check_sector = (
         enforce_sector_gate
         if enforce_sector_gate is not None
@@ -829,6 +834,7 @@ def log_paper_trade(
             from sector_rotation import get_sector_tailwind_score
             sec_meta = get_sector_tailwind_score(sym)
             if sec_meta.get("quadrant") == "LAGGING":
+                conn.close()
                 logger.warning(
                     f"[SECTOR GATE] VETO on {sym}: {sec_meta.get('sector')} is in LAGGING quadrant "
                     f"(MRS {sec_meta.get('mansfield_rs', 0.0):+.2f}%). Capital preserved for LEADING sectors."

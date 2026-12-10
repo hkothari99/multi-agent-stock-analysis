@@ -344,6 +344,19 @@ def evaluate_deterministic(evidence: Dict[str, Any]) -> Dict[str, Any]:
         except Exception:
             pass
 
+    # 3.55 Upstream Sector Momentum Agent Handoff (Single-purpose Sector Radar)
+    sec_agent_sig = evidence.get("sector_agent_signal") if isinstance(evidence.get("sector_agent_signal"), dict) else None
+    if sec_agent_sig:
+        sec_delta = int(sec_agent_sig.get("confidence_delta", 0) or 0)
+        # Blend gently (+5 / -5) alongside Mansfield RS so live NSE breadth reinforces without double-counting
+        adj_blend = int(round(sec_delta * 0.5))
+        if sec_agent_sig.get("sector_going_up"):
+            bull_score = min(100, bull_score + max(0, adj_blend))
+            bull_reasons.insert(0, sec_agent_sig.get("agent_message", "Sector Radar confirms rising sector"))
+        elif sec_agent_sig.get("status") == "GOING_DOWN":
+            bear_score = min(100, bear_score + abs(adj_blend))
+            bear_reasons.insert(0, sec_agent_sig.get("agent_message", "Sector Radar warns falling sector"))
+
     # 3.6 Self-Learning Memory Engine & Bayesian Calibration (Phase 12)
     bayesian_edge = None
     if sym:
@@ -458,6 +471,7 @@ def evaluate_deterministic(evidence: Dict[str, Any]) -> Dict[str, Any]:
             "fundamentalist": {"score": fund_score, "reasons": [f"Consensus: {analyst.get('consensus', 'data unavailable')}", f"Target upside: {upside_pct if upside_pct is not None else 'data unavailable'}%"]},
             "newsdesk": {"score": news_score, "reasons": [f"Tone: {news_tone}", f"Headlines: {news.get('total', 0)} ({pos_news} pos, {neg_news} neg)"]},
             "sector_tailwind": sector_tailwind,
+            "sector_radar": sec_agent_sig,
             "bayesian_edge": bayesian_edge,
         },
         "verdict": {
@@ -471,6 +485,9 @@ def evaluate_deterministic(evidence: Dict[str, Any]) -> Dict[str, Any]:
             "net": net,
             "grounded": is_grounded,
             "untraced_figures": untraced,
+            "sector_name": (sec_agent_sig or {}).get("sector_name") or (sector_tailwind or {}).get("sector"),
+            "sector_going_up": bool((sec_agent_sig or {}).get("sector_going_up", False)),
+            "sector_status": (sec_agent_sig or {}).get("status", (sector_tailwind or {}).get("quadrant", "NEUTRAL")),
             "bayesian_recall": bayesian_edge.get("insight_summary") if bayesian_edge else None,
             "sizing_multiplier": bayesian_edge.get("sizing_multiplier", 1.0) if bayesian_edge else 1.0,
         },

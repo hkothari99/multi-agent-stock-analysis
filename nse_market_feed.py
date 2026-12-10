@@ -12,8 +12,10 @@ Zero external heavy dependencies. Built-in resilient caching under DATA_DIR.
 import os
 import json
 import time
+import threading
 import logging
 import tempfile
+import urllib.parse
 import requests
 from typing import Dict, Any, List, Optional
 
@@ -23,8 +25,11 @@ CACHE_DIR = os.getenv("DATA_DIR", tempfile.gettempdir())
 BLOCK_DEALS_CACHE = os.path.join(CACHE_DIR, "nse_block_deals_cache.json")
 PREV_DAY_DEALS_CACHE = os.path.join(CACHE_DIR, "nse_prev_day_deals_cache.json")
 VOL_GAINERS_CACHE = os.path.join(CACHE_DIR, "nse_volume_gainers_cache.json")
+ALL_INDICES_CACHE = os.path.join(CACHE_DIR, "nse_all_sectoral_indices_cache.json")
+SECTOR_GAINERS_CACHE = os.path.join(CACHE_DIR, "nse_sector_gainers_cache.json")
 CACHE_TTL_SECONDS = 900  # 15 minutes cache
 PREV_DAY_CACHE_TTL_SECONDS = 3600  # 60 minutes cache for EOD snapshot
+SECTOR_INDICES_CACHE_TTL_SECONDS = 300  # 5 minutes live intraday sector cache
 
 NSE_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
@@ -300,3 +305,213 @@ def get_deal_context_for_symbol(symbol: str) -> Optional[Dict[str, Any]]:
             break
 
     return context if context else None
+
+
+# ---------------------------------------------------------------------------
+# NSE Cookie-Jar Session & Live Sectoral Indices (stock-nse-india patterns)
+# ---------------------------------------------------------------------------
+class _NseSessionManager:
+    """
+    Maintains a reusable NSE requests.Session with homepage cookie warm-up
+    and automatic invalidation on HTTP 401/403 or stale cookie TTL.
+    Adopted from hi-imcodeman/stock-nse-india session patterns in pure Python.
+    """
+
+    def __init__(self, cookie_ttl_sec: int = 60, max_uses: int = 10):
+        self._lock = threading.Lock()
+        self._session: Optional[requests.Session] = None
+        self._cookie_expiry: float = 0.0
+        self._use_count: int = 0
+        self._cookie_ttl = cookie_ttl_sec
+        self._max_uses = max_uses
+
+    def invalidate(self) -> None:
+        with self._lock:
+            self._session = None
+            self._cookie_expiry = 0.0
+            self._use_count = 0
+
+    def _ensure_session(self, force: bool = False) -> requests.Session:
+        now = time.time()
+        if (
+            not force
+            and self._session is not None
+            and self._use_count < self._max_uses
+            and now < self._cookie_expiry
+        ):
+            return self._session
+
+        sess = requests.Session()
+        warm_headers = {
+            **NSE_HEADERS,
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Referer": "https://www.nseindia.com/",
+        }
+        try:
+            sess.get("https://www.nseindia.com/", headers=warm_headers, timeout=10)
+        except Exception as e:
+            logger.debug(f"NSE homepage cookie warmup warning: {e}")
+
+        self._session = sess
+        self._cookie_expiry = now + self._cookie_ttl
+        self._use_count = 0
+        return sess
+
+    def get_json(self, url: str, timeout: int = 10, max_retries: int = 2) -> Optional[Dict[str, Any]]:
+        """Fetches NSE JSON with automatic 401/403 cookie refresh retry."""
+        for attempt in range(max_retries):
+            with self._lock:
+                sess = self._ensure_session(force=(attempt > 0))
+                self._use_count += 1
+            try:
+                resp = sess.get(url, headers=NSE_HEADERS, timeout=timeout)
+                if resp.status_code == 200:
+                    return resp.json()
+                if resp.status_code in (401, 403):
+                    logger.debug(f"NSE session auth {resp.status_code} on {url}; refreshing cookies.")
+                    self.invalidate()
+                    continue
+                if resp.status_code == 404:
+                    return None
+                logger.debug(f"NSE endpoint {url} returned HTTP {resp.status_code}")
+            except Exception as e:
+                logger.debug(f"NSE fetch error on {url}: {e}")
+        return None
+
+
+_NSE_SESSION = _NseSessionManager()
+
+
+def fetch_nse_all_sectoral_indices(force_refresh: bool = False) -> List[Dict[str, Any]]:
+    """
+    Fetches official NSE live sectoral indices from `/api/allIndices` with
+    intraday % change, 1-week / 30-day % change, and advance/decline breadth.
+    """
+    if not force_refresh:
+        cached = _read_cache(ALL_INDICES_CACHE, ttl_seconds=SECTOR_INDICES_CACHE_TTL_SECONDS)
+        if isinstance(cached, list):
+            return cached
+
+    CORE_TRACKED_SECTORS = {
+        "NIFTY BANK",
+        "NIFTY FINANCIAL SERVICES",
+        "NIFTY ENERGY",
+        "NIFTY INFRASTRUCTURE",
+    }
+
+    raw = _NSE_SESSION.get_json("https://www.nseindia.com/api/allIndices", timeout=12)
+    if isinstance(raw, dict) and isinstance(raw.get("data"), list):
+        sectors: List[Dict[str, Any]] = []
+        seen_indices = set()
+        for row in raw["data"]:
+            if not isinstance(row, dict):
+                continue
+            key_group = str(row.get("key", "")).strip().upper()
+            idx_name = str(row.get("index", "")).strip().upper()
+            if not idx_name or idx_name in seen_indices:
+                continue
+            if key_group != "SECTORAL INDICES" and idx_name not in CORE_TRACKED_SECTORS:
+                continue
+            seen_indices.add(idx_name)
+
+            last = _parse_num(row.get("last"))
+            pct_chg = round(_parse_num(row.get("percentChange")), 2)
+            one_week_val = _parse_num(row.get("oneWeekAgoVal"))
+            week_chg = round(((last - one_week_val) / one_week_val) * 100.0, 2) if one_week_val > 0 and last > 0 else pct_chg
+            chg_30d = round(_parse_num(row.get("perChange30d")), 2)
+            advances = int(_parse_num(row.get("advances")))
+            declines = int(_parse_num(row.get("declines")))
+            unchanged = int(_parse_num(row.get("unchanged")))
+            total_const = max(1, advances + declines + unchanged)
+            breadth_pct = round((advances / total_const) * 100.0, 1)
+
+            sectors.append({
+                "index": idx_name,
+                "last": round(last, 2),
+                "percent_change": pct_chg,
+                "week_change_pct": week_chg,
+                "month_change_pct": chg_30d,
+                "advances": advances,
+                "declines": declines,
+                "unchanged": unchanged,
+                "breadth_pct": breadth_pct,
+                "source": "NSE_ALL_INDICES",
+            })
+
+        sectors.sort(key=lambda x: (x["percent_change"], x["breadth_pct"]), reverse=True)
+        if sectors:
+            _write_cache(ALL_INDICES_CACHE, sectors)
+        return sectors
+
+    cached = _read_cache(ALL_INDICES_CACHE, ttl_seconds=SECTOR_INDICES_CACHE_TTL_SECONDS * 6)
+    return cached if isinstance(cached, list) else []
+
+
+def fetch_nse_sector_gainers(
+    index_name: str,
+    limit: int = 8,
+    force_refresh: bool = False,
+) -> List[Dict[str, Any]]:
+    """
+    Fetches constituent equities for a rising NSE sectoral index and ranks top gainers.
+    Uses `stock-nse-india`'s fallback chain:
+      1. `/api/equity-stockIndices?index=<INDEX>`
+      2. `/api/equity-stockIndex?index=<INDEX>` (active NSE endpoint fallback)
+    """
+    idx_clean = str(index_name or "").strip().upper()
+    if not idx_clean:
+        return []
+
+    cache_map: Dict[str, Any] = {}
+    if not force_refresh:
+        cached = _read_cache(SECTOR_GAINERS_CACHE, ttl_seconds=SECTOR_INDICES_CACHE_TTL_SECONDS)
+        if isinstance(cached, dict) and idx_clean in cached:
+            return cached[idx_clean][:limit]
+        if isinstance(cached, dict):
+            cache_map = cached
+
+    encoded = urllib.parse.quote(idx_clean)
+    urls = [
+        f"https://www.nseindia.com/api/equity-stockIndices?index={encoded}",
+        f"https://www.nseindia.com/api/equity-stockIndex?index={encoded}",
+    ]
+    raw = None
+    for url in urls:
+        payload = _NSE_SESSION.get_json(url, timeout=10)
+        if isinstance(payload, dict) and isinstance(payload.get("data"), list) and payload["data"]:
+            raw = payload
+            break
+
+    gainers: List[Dict[str, Any]] = []
+    if isinstance(raw, dict):
+        for row in raw.get("data", []):
+            if not isinstance(row, dict):
+                continue
+            sym = str(row.get("symbol", "")).strip().upper()
+            # Filter out the aggregate index summary row (e.g. 'NIFTY IT' / 'NIFTY BANK')
+            if not sym or sym == idx_clean or " " in sym or sym.startswith("NIFTY "):
+                continue
+            pchange = round(_parse_num(row.get("pChange") if row.get("pChange") is not None else row.get("percChange")), 2)
+            last_p = round(_parse_num(row.get("lastPrice")), 2)
+            val_cr = round(_parse_num(row.get("totalTradedValue")) / 1e7, 2)
+            vol = int(_parse_num(row.get("totalTradedVolume")))
+            if last_p <= 0 or pchange <= 0:
+                continue
+            gainers.append({
+                "symbol": sym,
+                "nse_ticker": f"{sym}.NS",
+                "index": idx_clean,
+                "last_price": last_p,
+                "pchange": pchange,
+                "value_cr": val_cr,
+                "volume": vol,
+            })
+
+        gainers.sort(key=lambda x: (x["pchange"], x["value_cr"]), reverse=True)
+        cache_map[idx_clean] = gainers
+        _write_cache(SECTOR_GAINERS_CACHE, cache_map)
+        return gainers[:limit]
+
+    if isinstance(cache_map.get(idx_clean), list):
+        return cache_map[idx_clean][:limit]
+    return []

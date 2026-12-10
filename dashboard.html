@@ -1207,11 +1207,28 @@
 
     <!-- Panel of 8 Named Agents -->
     <div class="section-title">
-      <span>30-Strategy Engine + 8-Agent Fundamental Panel</span>
+      <span>57-Strategy Engine + 9-Agent Institutional Panel</span>
       <span id="panel-status-tag" style="font-size: 12px; color: var(--text-muted); font-weight: normal;">Idle · Ready for trigger</span>
     </div>
 
     <div class="agent-grid">
+      <div class="agent-card" id="card-sector_agent" style="grid-column: 1 / -1; background: linear-gradient(135deg, rgba(16, 185, 129, 0.06), rgba(37, 99, 235, 0.05)); border-color: rgba(16, 185, 129, 0.35);">
+        <div>
+          <div class="agent-header">
+            <div class="agent-profile"><div class="agent-icon">🧭</div><div class="agent-name">Sector Radar <span style="font-size:11px; font-weight:600; color:var(--accent-blue); margin-left:6px;">Upstream Sector Intelligence Agent</span></div></div>
+            <div class="status-badge offline" id="badge-sector_agent"><span class="status-dot"></span><span class="status-text">offline</span></div>
+          </div>
+          <div class="agent-role" style="min-height: 20px;">Single mandate: scans live NSE sectoral indices &amp; advance/decline breadth to detect which sectors are going up and passes that brief to Scout, Analysts, Debate, Judge &amp; Messenger.</div>
+        </div>
+        <div class="agent-stats" style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px;">
+          <div style="display:flex; gap:24px;">
+            <div class="agent-stat"><span class="agent-stat-label">Rising Sectors</span><span class="agent-stat-value" id="stat-sector_agent-1">0</span></div>
+            <div class="agent-stat"><span class="agent-stat-label">Top Sector</span><span class="agent-stat-value" id="stat-sector_agent-2">N/A</span></div>
+          </div>
+          <div id="sector-radar-pills" style="display:flex; flex-wrap:wrap; gap:6px; font-size:11px;"></div>
+        </div>
+      </div>
+
       <div class="agent-card" id="card-scout">
         <div>
           <div class="agent-header">
@@ -2148,6 +2165,13 @@
 
       for (const [key, a] of Object.entries(s.agents)) {
         updateAgentCard(key, a);
+      }
+
+      const pillsEl = document.getElementById('sector-radar-pills');
+      if (pillsEl && Array.isArray(s.kpis.rising_sectors) && s.kpis.rising_sectors.length > 0) {
+        pillsEl.innerHTML = s.kpis.rising_sectors.map(rs =>
+          `<span style="padding:3px 8px; border-radius:999px; background:rgba(16,185,129,0.12); color:#059669; font-weight:600;">🚀 ${rs.sector} (${rs.pct >= 0 ? '+' : ''}${Number(rs.pct || 0).toFixed(2)}% · ${rs.adv || 0}A/${rs.dec || 0}D)</span>`
+        ).join('');
       }
 
       renderVerdicts(s.verdicts);

@@ -686,7 +686,8 @@ def fetch_single_stock_evidence(ticker_input: str) -> Optional[Dict[str, Any]]:
 def fetch_and_screen_universe(
     universe_path: str,
     shortlist_per_bucket: int = 4,
-    progress_callback=None
+    progress_callback=None,
+    sector_brief: Optional[Dict[str, Any]] = None,
 ) -> tuple[List[Dict[str, Any]], int]:
     """
     Two-Stage Institutional Universe Screener:
@@ -733,6 +734,15 @@ def fetch_and_screen_universe(
     except Exception as e_inst:
         logger.debug(f"NSE institutional feed screening error: {e_inst}")
 
+    # Inject leaders from sectors confirmed GOING UP by upstream Sector Momentum Agent
+    try:
+        sec_tickers = (sector_brief or {}).get("rising_sector_tickers") or []
+        if sec_tickers:
+            candidates_by_bucket["rising_sector_leaders"] = list(sec_tickers)
+            candidate_symbols.extend(sec_tickers)
+    except Exception as e_sec:
+        logger.debug(f"Sector Radar candidate injection error: {e_sec}")
+
     # Attempt ultra-fast batch quotes via Angel One
     quotes = {}
     try:
@@ -770,6 +780,16 @@ def fetch_and_screen_universe(
             try:
                 bundle = future.result()
                 if bundle:
+                    if sector_brief is not None:
+                        try:
+                            from sector_momentum_agent import SectorMomentumAgent
+                            bundle["sector_agent_signal"] = SectorMomentumAgent().get_stock_sector_signal(
+                                symbol,
+                                sector_brief=sector_brief,
+                                fallback_sector_hint=bundle.get("sector"),
+                            )
+                        except Exception:
+                            pass
                     all_bundles_by_bucket[bucket].append(bundle)
             except Exception as e:
                 logger.warning(f"Error fetching {symbol}: {e}")

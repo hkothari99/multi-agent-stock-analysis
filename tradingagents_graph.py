@@ -37,6 +37,7 @@ from data_sources import fetch_single_stock_evidence, load_demo_data
 from scoring import evaluate_deterministic, evaluate_quant_strategies, calculate_trade_levels
 from risk_engine import risk_officer_evaluation, get_global_macro_and_market_regime
 from sector_rotation import get_sector_tailwind_score, get_sector_for_symbol
+from sector_momentum_agent import SectorMomentumAgent
 from memory.trading_memory import query_bayesian_edge
 from paper_trading_engine import log_paper_trade, ALLOCATION_PER_TRADE
 
@@ -67,10 +68,41 @@ class TradingAgentsGraph:
         clean = ticker.upper().replace(".NS", "").replace(".BO", "").strip()
         return clean, f"{clean}.NS"
 
+    def node_sector_momentum_agent(self, state: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        Node 0 (Single-Purpose Upstream Agent):
+        Identifies which NSE sectors are currently going up and passes this structured
+        signal downstream to Analyst Team, Bull/Bear Debate, Trader, Risk Team & Fund Manager.
+        """
+        sym_clean = state["symbol_clean"]
+        sector_agent = SectorMomentumAgent()
+        try:
+            brief = state.get("sector_brief")
+            if brief is None:
+                brief = sector_agent.run(include_tickers=False)
+                state["sector_brief"] = brief
+            sec_signal = sector_agent.get_stock_sector_signal(sym_clean, sector_brief=brief)
+        except Exception as e:
+            logger.debug(f"SectorMomentumAgent fallback in graph for {sym_clean}: {e}")
+            sec_signal = {
+                "agent": SectorMomentumAgent.AGENT_NAME,
+                "sector_name": get_sector_for_symbol(sym_clean),
+                "sector_going_up": False,
+                "status": "NEUTRAL",
+                "intraday_chg_pct": 0.0,
+                "breadth_advances": 0,
+                "breadth_declines": 0,
+                "confidence_delta": 0,
+                "agent_message": "Sector Radar: fallback neutral posture.",
+            }
+        state["sector_signal"] = sec_signal
+        return state
+
     def node_analyst_team(self, state: Dict[str, Any]) -> Dict[str, Any]:
         """Node 1: Analyst Team gathers multi-dimensional market intelligence."""
         sym_clean = state["symbol_clean"]
         evidence = state.get("evidence", {})
+        sector_signal = state.get("sector_signal") or {}
 
         # Fundamental Analyst
         fund_data = evidence.get("fundamentals", {})
@@ -123,12 +155,23 @@ class TradingAgentsGraph:
         news_data = evidence.get("news", {})
         sector_tailwind = state.get("sector_tailwind", {})
         news_score = 50 + (news_data.get("positive", 0) - news_data.get("negative", 0)) * 10
+        if sector_signal.get("sector_going_up"):
+            news_score += 8
+        elif sector_signal.get("status") == "GOING_DOWN":
+            news_score -= 8
+        sec_name = sector_signal.get("sector_name") or sector_tailwind.get("sector_name", "Broad Market")
+        sec_quad = sector_signal.get("quadrant") or sector_tailwind.get("quadrant", "NEUTRAL")
+        sec_mrs = float(sector_signal.get("mansfield_rs", sector_tailwind.get("mansfield_rs_pct", 0.0)) or 0.0)
         news_report = {
             "score": max(10, min(100, news_score)),
-            "sector_quadrant": sector_tailwind.get("quadrant", "NEUTRAL"),
-            "sector_name": sector_tailwind.get("sector_name", "Broad Market"),
-            "sector_mrs_pct": sector_tailwind.get("mansfield_rs_pct", 0.0),
-            "thesis": sector_tailwind.get("reasoning", "Sector neutral flow")
+            "sector_quadrant": sec_quad,
+            "sector_name": sec_name,
+            "sector_mrs_pct": sec_mrs,
+            "sector_going_up": bool(sector_signal.get("sector_going_up", sec_quad == "LEADING")),
+            "sector_status": sector_signal.get("status", "NEUTRAL"),
+            "sector_intraday_chg_pct": float(sector_signal.get("intraday_chg_pct", 0.0) or 0.0),
+            "sector_agent_message": sector_signal.get("agent_message", ""),
+            "thesis": sector_signal.get("agent_message") or sector_tailwind.get("reasoning", "Sector neutral flow")
         }
 
         state["analyst_reports"] = {
@@ -148,9 +191,13 @@ class TradingAgentsGraph:
         sym = state["symbol_clean"]
 
         rounds = []
+        sector_signal = state.get("sector_signal") or {}
+        sec_handoff_note = sector_signal.get("agent_message") or f"Sector {n['sector_name']} ({n['sector_quadrant']})"
         # Round 1: Initial Pitch & Counter-Plea
-        r1_bull = f"Bull Thesis: {sym} displays strong momentum in {t['trend']} with {t['rvol']}x RVOL. 52W range at {t['position_52w_pct']}%. Sector ({n['sector_name']}) is in {n['sector_quadrant']} quadrant with {n['sector_mrs_pct']:+.2f}% Mansfield RS."
+        r1_bull = f"Bull Thesis: {sym} displays strong momentum in {t['trend']} with {t['rvol']}x RVOL. 52W range at {t['position_52w_pct']}%. Sector ({n['sector_name']}) is in {n['sector_quadrant']} quadrant with {n['sector_mrs_pct']:+.2f}% Mansfield RS. [{sec_handoff_note}]"
         r1_bear = f"Bear Critique: Price is extended vs SMA50 (Live ₹{t['live_price']:.2f} vs SMA ₹{t['sma_50']:.2f}). If broad market breadth wavers, overhead supply near 52W highs ({t['position_52w_pct']}%) creates sharp drawdown risk."
+        if sector_signal.get("status") == "GOING_DOWN":
+            r1_bear += f" Upstream Sector Radar warns {n['sector_name']} is currently GOING DOWN."
         rounds.append({"round": 1, "bull": r1_bull, "bear": r1_bear})
 
         # Round 2: Rebuttal & Stress-Testing (if rounds >= 2)
@@ -164,7 +211,11 @@ class TradingAgentsGraph:
         bayesian_summary = bayesian.get("insight_summary", "Empirical edge in leading sectors.")
 
         bull_agg_score = int((t["score"] * 0.45) + (f["score"] * 0.35) + (n["score"] * 0.20))
+        if sector_signal.get("sector_going_up"):
+            bull_agg_score = min(100, bull_agg_score + 4)
         bear_agg_score = int(max(10, min(90, 100 - bull_agg_score + (15 if t["position_52w_pct"] > 85 else 0))))
+        if sector_signal.get("status") == "GOING_DOWN":
+            bear_agg_score = min(95, bear_agg_score + 6)
 
         state["research_debate"] = {
             "total_rounds": len(rounds),
@@ -213,6 +264,7 @@ class TradingAgentsGraph:
         net_edge = debate["bull_score"] - debate["bear_score"]
         action = "BUY" if net_edge >= 15 else ("AVOID" if net_edge <= -15 else "HOLD")
 
+        sector_sig = state.get("sector_signal") or {}
         state["trader_proposal"] = {
             "action": action,
             "strategy": top_strat,
@@ -223,7 +275,10 @@ class TradingAgentsGraph:
             "target_2": t2,
             "risk_reward": rr,
             "risk_per_share": round(risk, 2),
-            "upside_per_share": round(reward, 2)
+            "upside_per_share": round(reward, 2),
+            "sector_name": sector_sig.get("sector_name"),
+            "sector_going_up": bool(sector_sig.get("sector_going_up", False)),
+            "sector_status": sector_sig.get("status", "NEUTRAL"),
         }
         return state
 
@@ -318,6 +373,8 @@ class TradingAgentsGraph:
         stcg_tax = round(taxable_profit * 0.20, 2)
         est_net_pnl = round(est_gain_t1 - stt - dp_fee - stcg_tax, 2)
 
+        sec_sig = state.get("sector_signal") or {}
+        sec_tag = f" Sector Radar: {sec_sig.get('sector_name', 'N/A')}={sec_sig.get('status', 'NEUTRAL')}." if sec_sig else ""
         state["fund_manager_verdict"] = {
             "decision": final_decision,
             "confidence": confidence,
@@ -327,7 +384,8 @@ class TradingAgentsGraph:
             "bayesian_sizing_multiplier": bayesian_mult,
             "estimated_target1_net_pnl_inr": est_net_pnl,
             "statutory_deductions_inr": round(stt + dp_fee + stcg_tax, 2),
-            "rationale": f"Fund Manager consensus: {approvals}/3 risk profiles approved. Bull panel dominated (+{net_edge}). Net edge backed by {bayesian.get('insight_summary', 'empirical baseline')}."
+            "sector_signal": sec_sig,
+            "rationale": f"Fund Manager consensus: {approvals}/3 risk profiles approved. Bull panel dominated (+{net_edge}). Net edge backed by {bayesian.get('insight_summary', 'empirical baseline')}.{sec_tag}"
         }
         return state
 
@@ -389,7 +447,12 @@ class TradingAgentsGraph:
             "audit_trail": [f"[{start_ts}] Initialized TradingAgents state graph for {clean_sym}"]
         }
 
-        # Sequential Node Propagation
+        # Sequential Node Propagation (Upstream Sector Radar -> Analysts -> Debate -> Trader -> Risk -> Fund Manager)
+        state = self.node_sector_momentum_agent(state)
+        state["audit_trail"].append(
+            f"Sector Momentum Agent: {state['sector_signal'].get('agent_message', 'Scanned rising NSE sectors.')}"
+        )
+
         state = self.node_analyst_team(state)
         state["audit_trail"].append("Analyst Team gathered Fundamental, Technical, Sentiment & News Intelligence.")
 

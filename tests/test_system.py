@@ -139,7 +139,8 @@ class TestStockAnalysisSystem(unittest.TestCase):
         st = resp_status.get_json()
         self.assertIn("agents", st)
         self.assertIn("kpis", st)
-        self.assertEqual(len(st["agents"]), 8)
+        self.assertEqual(len(st["agents"]), 9)
+        self.assertIn("sector_agent", st["agents"])
 
     def test_06_token_scrubbing(self):
         """Verify bot tokens are never leaked."""
