@@ -519,6 +519,52 @@ class TestPaperTradingEngine(unittest.TestCase):
         conn2.commit()
         conn2.close()
 
+    def test_18_lagging_sector_veto_and_t1_friction_lock(self):
+        """Verify LAGGING sector swing entries are vetoed and T1+25% runner locks Entry+0.5% fee cushion."""
+        from unittest.mock import patch
+        from paper_trading_engine import get_db_connection, log_paper_trade
+
+        with patch("sector_rotation.get_sector_tailwind_score", return_value={"sector": "NIFTY ENERGY", "quadrant": "LAGGING", "mansfield_rs": -2.4}):
+            blocked_id = log_paper_trade(
+                symbol="TESTLAGSEC",
+                horizon="swing",
+                strategy_name="Minervini VCP",
+                entry_price=500.0,
+                stop_loss=475.0,
+                target_1=550.0,
+                target_2=600.0,
+                confidence=8,
+                enforce_sector_gate=True,
+            )
+        self.assertEqual(blocked_id, -4)
+
+        conn = get_db_connection()
+        cur = conn.cursor()
+        cur.execute("""
+        INSERT INTO paper_trades (
+            timestamp, trial_day, symbol, company_name, horizon, strategy_name,
+            trade_type, allocated_capital, entry_price, quantity, position_value,
+            stop_loss, target_1, target_2, confidence, status, current_price, expiry_days, notes
+        ) VALUES ('2026-11-20T10:00:00+00:00', 1, 'TESTCUSHION', 'Test Cushion Ltd', 'swing', 'Minervini VCP',
+            'PAPER', 10000.0, 100.0, 100, 10000.0, 95.0, 110.0, 130.0, 8, 'OPEN', 102.0, 15, 'Swing setup')
+        """)
+        cid = cur.lastrowid
+        conn.commit()
+        conn.close()
+
+        # Price moves past T1 + 25% of (T2 - T1) = 115.0 -> SL ratchets to 100.50 (covers STT+DP)
+        update_paper_trades_live(day_ohlc={
+            "TESTCUSHION": {"open": 112.0, "high": 116.0, "low": 111.0, "close": 115.5, "ltp": 115.5, "force_ohlc": True}
+        })
+        summary = get_paper_trading_summary(include_test_trades=True)
+        row = next(t for t in summary["open_trades"] if t["id"] == cid)
+        self.assertAlmostEqual(row["stop_loss"], 100.5, places=2)
+
+        conn2 = get_db_connection()
+        conn2.execute("DELETE FROM paper_trades WHERE id = ?", (cid,))
+        conn2.commit()
+        conn2.close()
+
 
 if __name__ == "__main__":
     unittest.main()

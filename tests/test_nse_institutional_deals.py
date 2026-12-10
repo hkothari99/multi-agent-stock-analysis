@@ -9,8 +9,11 @@ Verifies:
 5. REST API routes `/api/market/block_deals` and `/api/market/volume_gainers`.
 """
 
+import os
+import tempfile
 import unittest
 from unittest.mock import patch, MagicMock
+import nse_market_feed
 from nse_market_feed import (
     fetch_nse_block_deals,
     fetch_nse_previous_day_deals,
@@ -24,6 +27,16 @@ from app import app, process_telegram_incoming_message
 class TestNseInstitutionalDeals(unittest.TestCase):
 
     def setUp(self):
+        # Isolate NSE disk caches per test so live %TEMP% caches never bypass HTTP mocks
+        self._tmp_dir = tempfile.TemporaryDirectory()
+        self._orig_caches = (
+            nse_market_feed.BLOCK_DEALS_CACHE,
+            nse_market_feed.PREV_DAY_DEALS_CACHE,
+            nse_market_feed.VOL_GAINERS_CACHE,
+        )
+        nse_market_feed.BLOCK_DEALS_CACHE = os.path.join(self._tmp_dir.name, "block.json")
+        nse_market_feed.PREV_DAY_DEALS_CACHE = os.path.join(self._tmp_dir.name, "prev.json")
+        nse_market_feed.VOL_GAINERS_CACHE = os.path.join(self._tmp_dir.name, "vol.json")
         self.mock_block_deals_response = {
             "timestamp": "30-Nov-2026 14:16:56",
             "data": [
@@ -127,6 +140,14 @@ class TestNseInstitutionalDeals(unittest.TestCase):
                 },
             ]
         }
+
+    def tearDown(self):
+        (
+            nse_market_feed.BLOCK_DEALS_CACHE,
+            nse_market_feed.PREV_DAY_DEALS_CACHE,
+            nse_market_feed.VOL_GAINERS_CACHE,
+        ) = self._orig_caches
+        self._tmp_dir.cleanup()
 
     @patch("requests.get")
     def test_01_block_deals_filters_ten_crores(self, mock_get):

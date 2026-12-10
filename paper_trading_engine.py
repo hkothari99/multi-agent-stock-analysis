@@ -721,7 +721,8 @@ def log_paper_trade(
     target_2: float,
     confidence: int = 8,
     company_name: str = "",
-    notes: str = ""
+    notes: str = "",
+    enforce_sector_gate: Optional[bool] = None,
 ) -> int:
     """
     Logs an automated paper trade allocating exactly ₹10,000 of simulated capital.
@@ -816,6 +817,25 @@ def log_paper_trade(
         conn.close()
         logger.info(f"Open paper trade already active for {sym} ({horizon}) with ID {existing[0]}")
         return existing[0]
+
+    # Sector Tailwind Gate: block catching falling knives in LAGGING sectors during live swing runs
+    should_check_sector = (
+        enforce_sector_gate
+        if enforce_sector_gate is not None
+        else (not sym.startswith("TEST") and horizon.lower() == "swing" and not is_isolated_test_context(get_db_path()))
+    )
+    if should_check_sector and int(confidence) < 10:
+        try:
+            from sector_rotation import get_sector_tailwind_score
+            sec_meta = get_sector_tailwind_score(sym)
+            if sec_meta.get("quadrant") == "LAGGING":
+                logger.warning(
+                    f"[SECTOR GATE] VETO on {sym}: {sec_meta.get('sector')} is in LAGGING quadrant "
+                    f"(MRS {sec_meta.get('mansfield_rs', 0.0):+.2f}%). Capital preserved for LEADING sectors."
+                )
+                return -4
+        except Exception as sec_gate_err:
+            logger.debug(f"Sector tailwind gate skipped: {sec_gate_err}")
 
     # Portfolio Bankroll Budget & Smart Capital Rotation (exempt TEST* unit fixtures)
     if not sym.startswith("TEST"):
@@ -1462,6 +1482,10 @@ def update_paper_trades_live(
                 elif t2 is not None and t2 > t1 and curr_price >= (t1 + 0.5 * (t2 - t1)):
                     new_sl = max(new_sl, t1)
                     trail_note = f"Stop ratcheted to lock T1 profits @ ₹{new_sl:.2f}"
+                elif t2 is not None and t2 > t1 and curr_price >= (t1 + 0.25 * (t2 - t1)):
+                    # Add +0.5% friction cushion above entry so STT/DP charges never turn a T1 runner into a net loss
+                    new_sl = max(new_sl, round(entry * 1.005, 2))
+                    trail_note = f"T1 sustained · Stop elevated to Entry+0.5% friction shield @ ₹{new_sl:.2f}"
                 else:
                     src_tag = "Intraday High hit T1" if (t1_reached and curr_price < t1) else "T1 hit"
                     trail_note = f"{src_tag} · Stop trailed to breakeven @ ₹{new_sl:.2f}"
