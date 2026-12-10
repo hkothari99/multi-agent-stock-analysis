@@ -322,6 +322,15 @@ def evaluate_deterministic(evidence: Dict[str, Any]) -> Dict[str, Any]:
         bear_reasons.append("No immediate structural breakdowns identified")
 
     # 3. Specialist Scores
+    tech_reasons = [f"RVOL: {rvol}x", f"Trend: {trend.upper()}", f"vs SMA: {price_vs_sma}%"]
+    if technicals.get("vwap") is not None:
+        vwap_dist = technicals.get("vwap_distance_pct", 0.0)
+        vwap_tag = "Above VWAP" if technicals.get("above_vwap") else "Below VWAP"
+        tech_reasons.append(f"{vwap_tag} ({vwap_dist:+.2f}%)")
+        if technicals.get("orb_breakout"):
+            bull_score = min(100, bull_score + 5)
+            bull_reasons.insert(0, f"15m ORB breakout above ₹{technicals.get('orb_high')} & VWAP")
+
     tech_score = int(min(100, max(0, 50 + (price_vs_sma * 1.5) + ((rvol - 1.0) * 15))))
     fund_score = int(min(100, max(0, 50 + (upside_pct * 1.2 if upside_pct is not None else 0))))
     news_score = min(100, max(0, 50 + (pos_news - neg_news) * 15))
@@ -467,7 +476,7 @@ def evaluate_deterministic(evidence: Dict[str, Any]) -> Dict[str, Any]:
         "scores": {
             "bull": {"score": bull_score, "reasons": bull_reasons[:3]},
             "bear": {"score": bear_score, "reasons": bear_reasons[:3]},
-            "technician": {"score": tech_score, "reasons": [f"RVOL: {rvol}x", f"Trend: {trend.upper()}", f"vs SMA: {price_vs_sma}%"]},
+            "technician": {"score": tech_score, "reasons": tech_reasons},
             "fundamentalist": {"score": fund_score, "reasons": [f"Consensus: {analyst.get('consensus', 'data unavailable')}", f"Target upside: {upside_pct if upside_pct is not None else 'data unavailable'}%"]},
             "newsdesk": {"score": news_score, "reasons": [f"Tone: {news_tone}", f"Headlines: {news.get('total', 0)} ({pos_news} pos, {neg_news} neg)"]},
             "sector_tailwind": sector_tailwind,

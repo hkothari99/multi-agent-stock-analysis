@@ -12,6 +12,7 @@ import re
 import math
 import time
 import tempfile
+import threading
 import logging
 from typing import Dict, Any, List, Optional, Tuple
 import numpy as np
@@ -20,6 +21,126 @@ import requests
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 logger = logging.getLogger(__name__)
+
+# Thread-safe telemetry tracking primary (Angel One / Screener / NSE) vs fallback (Yahoo) calls
+_TELEMETRY_LOCK = threading.Lock()
+_FEED_TELEMETRY: Dict[str, int] = {
+    "angel_candles": 0,
+    "angel_live_quotes": 0,
+    "angel_intraday_15m": 0,
+    "screener_fundamentals": 0,
+    "google_news_rss": 0,
+    "scrip_master_resolutions": 0,
+    "yahoo_candles_fallback": 0,
+    "yahoo_info_fallback": 0,
+}
+
+
+def _bump_telemetry(key: str, count: int = 1) -> None:
+    with _TELEMETRY_LOCK:
+        _FEED_TELEMETRY[key] = _FEED_TELEMETRY.get(key, 0) + count
+
+
+def get_data_feed_telemetry() -> Dict[str, int]:
+    """Returns thread-safe counters showing Angel/Screener primary vs Yahoo fallback usage."""
+    with _TELEMETRY_LOCK:
+        return dict(_FEED_TELEMETRY)
+
+
+_SCREENER_CACHE: Dict[str, Dict[str, Any]] = {}
+_SCREENER_CACHE_TTL = 3600  # 1 hour cache for fundamentals
+
+
+def fetch_screener_fundamentals(symbol: str, force_refresh: bool = False) -> Dict[str, Any]:
+    """
+    Fetches fundamental ratios for Indian equities directly from Screener.in
+    without depending on Yahoo Finance `.info`:
+      Market Cap (INR), Stock P/E, Book Value, Dividend Yield %, ROCE %, ROE %, 52W High/Low, Sector, Name.
+    """
+    clean = symbol.upper().replace(".NS", "").replace(".BO", "").replace("-EQ", "").strip()
+    if not clean:
+        return {}
+
+    if not force_refresh:
+        cached = _SCREENER_CACHE.get(clean)
+        if cached and (time.time() - cached["ts"]) < _SCREENER_CACHE_TTL:
+            return dict(cached["data"])
+
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    }
+
+    html = ""
+    for url in (
+        f"https://www.screener.in/company/{requests.utils.quote(clean)}/consolidated/",
+        f"https://www.screener.in/company/{requests.utils.quote(clean)}/",
+    ):
+        try:
+            resp = _session.get(url, headers=headers, timeout=8)
+            if resp.status_code == 200 and "top-ratios" in resp.text:
+                html = resp.text
+                break
+        except Exception as e:
+            logger.debug(f"Screener fetch warning ({url}): {e}")
+
+    if not html:
+        return {}
+
+    def _to_float(val: str) -> Optional[float]:
+        try:
+            return float(str(val).replace(",", "").strip())
+        except Exception:
+            return None
+
+    parsed: Dict[str, Any] = {"source": "SCREENER_IN"}
+
+    # Extract company title / h1
+    m_h1 = re.search(r"<h1[^>]*>(.*?)</h1>", html, re.S)
+    if m_h1:
+        parsed["name"] = re.sub(r"<[^>]+>", "", m_h1.group(1)).strip()
+
+    # Extract sector breadcrumb if present
+    sec_links = re.findall(r'<a[^>]*href="/market/[^"]*"[^>]*>(.*?)</a>', html, re.S)
+    if sec_links:
+        parsed["sector"] = re.sub(r"<[^>]+>", "", sec_links[-1]).replace("&amp;", "&").strip()
+
+    # Extract standard ratios list
+    pairs = re.findall(
+        r'<span class="name">\s*(.*?)\s*</span>.*?<span class="number">([0-9.,\-]+)</span>',
+        html,
+        re.S,
+    )
+    ratios = {re.sub(r"\s+", " ", k).strip().lower(): _to_float(v) for k, v in pairs}
+
+    if ratios.get("market cap") is not None:
+        # Screener reports Market Cap in ₹ Crores -> convert to INR
+        parsed["market_cap"] = round(ratios["market cap"] * 1e7, 2)
+    if ratios.get("stock p/e") is not None:
+        parsed["pe_ratio"] = ratios["stock p/e"]
+    if ratios.get("roe") is not None:
+        # Decimal matches scoring.py convention (e.g. 0.155 -> 15.5%)
+        parsed["roe"] = round(ratios["roe"] / 100.0, 4)
+    if ratios.get("roce") is not None:
+        parsed["roce"] = round(ratios["roce"] / 100.0, 4)
+    if ratios.get("book value") is not None:
+        parsed["book_value"] = ratios["book value"]
+    if ratios.get("dividend yield") is not None:
+        parsed["dividend_yield"] = ratios["dividend yield"]
+
+    # High / Low has two numbers inside one <li>: High / Low
+    m_hl = re.search(
+        r'<span class="name">\s*High / Low\s*</span>.*?<span class="number">([0-9.,]+)</span>\s*/\s*<span class="number">([0-9.,]+)</span>',
+        html,
+        re.S,
+    )
+    if m_hl:
+        parsed["hi_52w"] = _to_float(m_hl.group(1))
+        parsed["lo_52w"] = _to_float(m_hl.group(2))
+
+    _SCREENER_CACHE[clean] = {"ts": time.time(), "data": dict(parsed)}
+    _bump_telemetry("screener_fundamentals")
+    return parsed
 
 # Redirect yfinance timezone/cookie caches to a writable temp directory on read-only containers
 try:
@@ -170,53 +291,111 @@ def compute_adx_and_di(df, period: int = 14) -> Tuple[float, float, float]:
 
 
 def get_live_evidence_bundle(symbol: str, cap_segment: str) -> Optional[Dict[str, Any]]:
-    """Pull data for a single ticker via yfinance and return normalized evidence bundle."""
-    import yfinance as yf
-
+    """
+    Pulls data for a single Indian equity and returns normalized evidence bundle.
+    Provider Priority (Yahoo-Optional Architecture):
+      1. OHLCV Daily & 15m Intraday Candles: Angel One SmartAPI `getCandleData` + Live Quote
+      2. Fundamentals & Ratios: Screener.in (`fetch_screener_fundamentals`)
+      3. News Headlines: Google News RSS
+      4. Last-Resort Fallback: Yahoo Finance (`yfinance`) only if Angel/Screener fail
+    """
     try:
-        ticker = yf.Ticker(symbol, session=_session)
-        hist = ticker.history(period="1y", interval="1d")
-        if hist.empty or len(hist) < 2:
-            hist = ticker.history(period="1mo", interval="1d")
-        if hist.empty or len(hist) < 2:
+        hist = None
+        candle_source = "NONE"
+        live_quote = {}
+        ticker = None
+
+        # 1A. Primary OHLCV History via Angel One SmartAPI
+        if symbol.endswith(".NS") or symbol.endswith(".BO"):
+            try:
+                from angel_data_client import get_angel_historical_df, get_angel_client
+                hist = get_angel_historical_df(symbol, days=365, interval="ONE_DAY")
+                if hist is not None and len(hist) >= 2:
+                    candle_source = "ANGEL_ONE"
+                    _bump_telemetry("angel_candles")
+                cli = get_angel_client()
+                if cli:
+                    bq = cli.get_batch_quotes([symbol])
+                    live_quote = bq.get(symbol) or bq.get(symbol.replace(".NS", "").replace(".BO", "")) or {}
+                    if live_quote:
+                        _bump_telemetry("angel_live_quotes")
+            except Exception as e_angel:
+                logger.debug(f"Angel One bundle fetch warning for {symbol}: {e_angel}")
+
+        # 1B. Fallback to Yahoo Finance only if Angel One returned insufficient history
+        if hist is None or len(hist) < 2:
+            import yfinance as yf
+            ticker = yf.Ticker(symbol, session=_session)
+            hist = ticker.history(period="1y", interval="1d")
+            if hist.empty or len(hist) < 2:
+                hist = ticker.history(period="1mo", interval="1d")
+            if hist is not None and len(hist) >= 2:
+                candle_source = "YFINANCE_FALLBACK"
+                _bump_telemetry("yahoo_candles_fallback")
+
+        if hist is None or hist.empty or len(hist) < 2:
             logger.warning(f"Insufficient history for {symbol}")
             return None
 
+        # 2. Primary Fundamentals via Screener.in; Yahoo `.info` only as fallback
+        screener_data = fetch_screener_fundamentals(symbol)
         info = {}
-        try:
-            info = ticker.info or {}
-        except Exception as e:
-            logger.warning(f"Could not fetch info for {symbol}: {e}")
+        funda_source = "SCREENER_IN" if screener_data else "NONE"
+        if not screener_data and candle_source != "ANGEL_ONE":
+            try:
+                if ticker is None:
+                    import yfinance as yf
+                    ticker = yf.Ticker(symbol, session=_session)
+                info = ticker.info or {}
+                if info:
+                    funda_source = "YFINANCE_FALLBACK"
+                    _bump_telemetry("yahoo_info_fallback")
+            except Exception as e:
+                logger.debug(f"Could not fetch info fallback for {symbol}: {e}")
 
         data_gaps = []
 
         # Name and Sector
-        name = info.get("shortName") or info.get("longName") or symbol.replace(".NS", "")
-        sector = info.get("sector") or "Unknown"
+        name = screener_data.get("name") or info.get("shortName") or info.get("longName") or symbol.replace(".NS", "")
+        sector = screener_data.get("sector") or info.get("sector") or "Unknown"
 
-        # Price calculations
+        # Price calculations (Live Angel quote overrides daily close when available)
         last_close = _safe_float(hist["Close"].iloc[-1] if "Close" in hist and len(hist) > 0 else None, 100.0)
         prev_close = _safe_float(hist["Close"].iloc[-2] if "Close" in hist and len(hist) >= 2 else None, last_close)
-        raw_live = info.get("currentPrice") or info.get("regularMarketPrice") or last_close
+        if live_quote and float(live_quote.get("close") or 0) > 0:
+            prev_close = float(live_quote["close"])
+
+        raw_live = (live_quote.get("ltp") if float(live_quote.get("ltp") or 0) > 0 else None) or info.get("currentPrice") or info.get("regularMarketPrice") or last_close
         live_price = _safe_float(raw_live, last_close)
 
-        raw_open = hist["Open"].iloc[-1] if "Open" in hist and len(hist) > 0 else None
+        raw_open = (live_quote.get("open") if float(live_quote.get("open") or 0) > 0 else None) or (hist["Open"].iloc[-1] if "Open" in hist and len(hist) > 0 else None)
         day_open = _safe_float(raw_open, live_price)
 
-        raw_high = hist["High"].iloc[-1] if "High" in hist and len(hist) > 0 else None
+        raw_high = (live_quote.get("high") if float(live_quote.get("high") or 0) > 0 else None) or (hist["High"].iloc[-1] if "High" in hist and len(hist) > 0 else None)
         day_high = _safe_float(raw_high, round(live_price * 1.01, 2))
 
-        raw_low = hist["Low"].iloc[-1] if "Low" in hist and len(hist) > 0 else None
+        raw_low = (live_quote.get("low") if float(live_quote.get("low") or 0) > 0 else None) or (hist["Low"].iloc[-1] if "Low" in hist and len(hist) > 0 else None)
         day_low = _safe_float(raw_low, round(live_price * 0.99, 2))
 
-        raw_vol = hist["Volume"].iloc[-1] if "Volume" in hist and len(hist) > 0 else info.get("volume", 0)
+        raw_vol = (live_quote.get("volume") if int(live_quote.get("volume") or 0) > 0 else None) or (hist["Volume"].iloc[-1] if "Volume" in hist and len(hist) > 0 else info.get("volume", 0))
         volume = int(_safe_float(raw_vol, 0))
 
-        day_change_pct = round(((live_price - prev_close) / prev_close) * 100, 2) if prev_close else 0.0
+        if live_quote and live_quote.get("day_change_pct") is not None and float(live_quote.get("ltp") or 0) > 0:
+            day_change_pct = round(float(live_quote["day_change_pct"]), 2)
+        else:
+            day_change_pct = round(((live_price - prev_close) / prev_close) * 100, 2) if prev_close else 0.0
 
-        # 52-week range
-        hi_52w = _safe_float(info.get("fiftyTwoWeekHigh"))
-        lo_52w = _safe_float(info.get("fiftyTwoWeekLow"))
+        # 52-week range (Angel live 52W -> Screener High/Low -> Yahoo info -> Candle max/min)
+        hi_52w = _safe_float(
+            (live_quote.get("52w_high") if float(live_quote.get("52w_high") or 0) > 0 else None)
+            or screener_data.get("hi_52w")
+            or info.get("fiftyTwoWeekHigh")
+        )
+        lo_52w = _safe_float(
+            (live_quote.get("52w_low") if float(live_quote.get("52w_low") or 0) > 0 else None)
+            or screener_data.get("lo_52w")
+            or info.get("fiftyTwoWeekLow")
+        )
         if hi_52w is None:
             hi_52w = _safe_float(hist["High"].max() if "High" in hist else None, round(live_price * 1.15, 2))
             data_gaps.append("range_52w.high")
@@ -359,8 +538,18 @@ def get_live_evidence_bundle(symbol: str, cap_segment: str) -> Optional[Dict[str
         else:
             rs_3m_pct = window_return_pct
 
-        # 5m ORB relative volume for Stocks in Play (Zarattini et al. 2024)
-        rvol_5m = rvol
+        # Real Intraday 15m VWAP + ORB Microstructure via Angel One SmartAPI
+        intra_stats = None
+        if candle_source == "ANGEL_ONE" and (symbol.endswith(".NS") or symbol.endswith(".BO")):
+            try:
+                from angel_data_client import compute_intraday_vwap_and_orb
+                intra_stats = compute_intraday_vwap_and_orb(symbol)
+                if intra_stats:
+                    _bump_telemetry("angel_intraday_15m")
+            except Exception as e_intra:
+                logger.debug(f"Angel One 15m VWAP/ORB skipped for {symbol}: {e_intra}")
+
+        rvol_5m = float(intra_stats["rvol_15m"]) if (intra_stats and intra_stats.get("rvol_15m")) else rvol
 
         # Analyst consensus
         consensus = info.get("recommendationKey")
@@ -400,28 +589,27 @@ def get_live_evidence_bundle(symbol: str, cap_segment: str) -> Optional[Dict[str
         else:
             data_gaps.append("analyst.buy_pct")
 
-        # News
-        news_items = []
-        try:
-            raw_news = ticker.news
-            if raw_news and isinstance(raw_news, list):
-                for n in raw_news[:5]:
-                    title = n.get("title") or n.get("content", {}).get("title") or ""
-                    publisher = n.get("publisher") or n.get("content", {}).get("provider", {}).get("displayName") or "News"
-                    link = n.get("link") or n.get("content", {}).get("canonicalUrl", {}).get("url") or ""
-                    if title:
-                        news_items.append({
-                            "title": title,
-                            "publisher": publisher,
-                            "sentiment": analyze_headline_sentiment(title),
-                            "link": link
-                        })
-        except Exception:
-            pass
-
-        # If yfinance news was unavailable, use Google News RSS
-        if not news_items:
-            news_items = fetch_google_news_rss(name or symbol.replace(".NS", ""), limit=4)
+        # News: Google News RSS first (fast & Indian-focused); Yahoo news fallback only if needed
+        news_items = fetch_google_news_rss(name or symbol.replace(".NS", ""), limit=4)
+        if news_items:
+            _bump_telemetry("google_news_rss")
+        elif ticker is not None:
+            try:
+                raw_news = ticker.news
+                if raw_news and isinstance(raw_news, list):
+                    for n in raw_news[:5]:
+                        title = n.get("title") or n.get("content", {}).get("title") or ""
+                        publisher = n.get("publisher") or n.get("content", {}).get("provider", {}).get("displayName") or "News"
+                        link = n.get("link") or n.get("content", {}).get("canonicalUrl", {}).get("url") or ""
+                        if title:
+                            news_items.append({
+                                "title": title,
+                                "publisher": publisher,
+                                "sentiment": analyze_headline_sentiment(title),
+                                "link": link
+                            })
+            except Exception:
+                pass
 
         if not news_items:
             data_gaps.append("news")
@@ -431,14 +619,17 @@ def get_live_evidence_bundle(symbol: str, cap_segment: str) -> Optional[Dict[str
         neu_count = sum(1 for n in news_items if n.get("sentiment") == "neutral")
 
         fundamentals = {
-            "market_cap": info.get("marketCap"),
-            "pe_ratio": _safe_float(info.get("trailingPE") or info.get("forwardPE")),
+            "market_cap": screener_data.get("market_cap") or info.get("marketCap"),
+            "pe_ratio": _safe_float(screener_data.get("pe_ratio") or info.get("trailingPE") or info.get("forwardPE")),
             "price_to_sales": _safe_float(info.get("priceToSalesTrailing12Months")),
-            "roe": _safe_float(info.get("returnOnEquity")),
+            "roe": _safe_float(screener_data.get("roe") if screener_data.get("roe") is not None else info.get("returnOnEquity")),
+            "roce": _safe_float(screener_data.get("roce")),
             "roa": _safe_float(info.get("returnOnAssets")),
             "revenue_growth": _safe_float(info.get("revenueGrowth")),
             "operating_margins": _safe_float(info.get("operatingMargins")),
             "debt_to_equity": _safe_float(info.get("debtToEquity")),
+            "book_value": _safe_float(screener_data.get("book_value")),
+            "dividend_yield": _safe_float(screener_data.get("dividend_yield")),
         }
 
         bundle = {
@@ -447,6 +638,15 @@ def get_live_evidence_bundle(symbol: str, cap_segment: str) -> Optional[Dict[str
             "cap_segment": cap_segment,
             "sector": sector,
             "fundamentals": fundamentals,
+            "data_source_primary": candle_source,
+            "data_provenance": {
+                "candles": candle_source,
+                "live_quote": "ANGEL_ONE" if live_quote else candle_source,
+                "fundamentals": funda_source,
+                "news": "GOOGLE_NEWS_RSS" if news_items else "NONE",
+                "intraday_vwap_orb": (intra_stats or {}).get("source", "NONE"),
+            },
+            "intraday_microstructure": intra_stats,
             "data_timestamp": str(hist.index[-1]) if not hist.empty else None,
             "price": {
                 "live": live_price,
@@ -493,7 +693,13 @@ def get_live_evidence_bundle(symbol: str, cap_segment: str) -> Optional[Dict[str
                 "prev_low_20": prev_low_20,
                 "vcp_base_depth_pct": vcp_base_depth_pct,
                 "rs_3m_pct": rs_3m_pct,
-                "rvol_5m": rvol_5m
+                "rvol_5m": rvol_5m,
+                "vwap": (intra_stats or {}).get("vwap"),
+                "vwap_distance_pct": (intra_stats or {}).get("vwap_distance_pct"),
+                "above_vwap": (intra_stats or {}).get("above_vwap"),
+                "orb_high": (intra_stats or {}).get("orb_high"),
+                "orb_low": (intra_stats or {}).get("orb_low"),
+                "orb_breakout": (intra_stats or {}).get("orb_breakout"),
             },
             "analyst": {
                 "consensus": consensus,
@@ -570,6 +776,16 @@ def resolve_company_name_to_ticker(query: str) -> Optional[str]:
     for k, v in KNOWN_ALIASES.items():
         if k in norm_key:
             return v
+
+    # Primary local SQLite ScripMaster resolution (< 1ms, zero external dependency)
+    try:
+        import scrip_master
+        local_match = scrip_master.search_symbol_by_name(raw)
+        if local_match:
+            _bump_telemetry("scrip_master_resolutions")
+            return local_match
+    except Exception:
+        pass
 
     def _query_yahoo(q_str: str) -> Optional[str]:
         try:

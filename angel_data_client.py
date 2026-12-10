@@ -9,9 +9,11 @@ CRITICAL SECURITY ARCHITECTURE:
 """
 
 import os
+import time
 import logging
 import tempfile
 import threading
+from datetime import datetime, timedelta
 from typing import Dict, Any, List, Optional
 import pyotp
 
@@ -253,6 +255,11 @@ import threading
 
 _global_angel_client: Optional[AngelOneReadOnlyMarketClient] = None
 _client_lock = threading.Lock()
+_candle_rate_lock = threading.Lock()
+_last_candle_call_ts: float = 0.0
+_CANDLE_CACHE: Dict[str, Dict[str, Any]] = {}
+_CANDLE_CACHE_TTL_DAY = 900      # 15 min cache for daily candles
+_CANDLE_CACHE_TTL_INTRA = 180    # 3 min cache for 15-min intraday candles
 
 def get_angel_client() -> Optional[AngelOneReadOnlyMarketClient]:
     """Thread-safe singleton accessor for authenticated Angel One SmartAPI client."""
@@ -382,3 +389,181 @@ def get_realtime_ltp(symbol: str) -> Optional[float]:
     """Get single realtime price with Angel One priority and yfinance fallback."""
     batch = get_realtime_batch_ltp([symbol])
     return batch.get(symbol)
+
+
+def get_angel_historical_df(
+    symbol: str,
+    days: int = 365,
+    interval: str = "ONE_DAY",
+    exchange: str = "NSE",
+    force_refresh: bool = False,
+    client: Optional[AngelOneReadOnlyMarketClient] = None,
+):
+    """
+    Fetches historical OHLCV candles from Angel One SmartAPI `getCandleData()`
+    with built-in rate-limit pacing (0.38s/req), session recovery, and 15m caching.
+    Returns a yfinance-compatible DataFrame (Open, High, Low, Close, Volume) or None.
+    """
+    import pandas as pd
+    if not symbol:
+        return None
+
+    clean_req = symbol.upper().strip()
+    inferred_exch = "BSE" if clean_req.endswith(".BO") else exchange
+
+    cli = client or get_angel_client()
+    if not cli or not getattr(cli, "smart_api", None):
+        return None
+
+    try:
+        import scrip_master
+        tok = scrip_master.get_token_for_symbol(clean_req, inferred_exch)
+        if not tok and inferred_exch != "NSE":
+            tok = scrip_master.get_token_for_symbol(clean_req, "NSE")
+            if tok:
+                inferred_exch = "NSE"
+    except Exception as e:
+        logger.debug(f"Token resolution failed for {symbol}: {e}")
+        return None
+
+    if not tok:
+        return None
+
+    ttl = _CANDLE_CACHE_TTL_DAY if interval == "ONE_DAY" else _CANDLE_CACHE_TTL_INTRA
+    cache_key = f"{inferred_exch}:{tok}:{interval}:{days}"
+    if not force_refresh:
+        cached = _CANDLE_CACHE.get(cache_key)
+        if cached and (time.time() - cached["ts"]) < ttl:
+            return cached["df"].copy()
+
+    # SmartAPI intraday intervals typically allow shorter lookbacks; cap safely
+    lookback = int(days)
+    if interval in ("FIVE_MINUTE", "FIFTEEN_MINUTE", "ONE_MINUTE"):
+        lookback = min(lookback, 25)
+
+    to_dt = datetime.now()
+    from_dt = to_dt - timedelta(days=lookback)
+    params = {
+        "exchange": inferred_exch,
+        "symboltoken": str(tok),
+        "interval": interval,
+        "fromdate": from_dt.strftime("%Y-%m-%d %H:%M"),
+        "todate": to_dt.strftime("%Y-%m-%d %H:%M"),
+    }
+
+    global _last_candle_call_ts
+    rows = None
+    for attempt in range(3):
+        with _candle_rate_lock:
+            wait = 0.50 - (time.time() - _last_candle_call_ts)
+            if wait > 0:
+                time.sleep(wait)
+            try:
+                res = cli.smart_api.getCandleData(params)
+            except Exception as exc:
+                _last_candle_call_ts = time.time()
+                err_str = str(exc).lower()
+                if "exceeding access rate" in err_str or "rate" in err_str or "too many" in err_str:
+                    time.sleep(1.0 * (attempt + 1))
+                    continue
+                if "token" in err_str or "ag8001" in err_str:
+                    cli.is_authenticated = False
+                    cli.authenticate_session()
+                    continue
+                logger.debug(f"Angel One getCandleData exception for {symbol}: {exc}")
+                return None
+            _last_candle_call_ts = time.time()
+
+        if isinstance(res, dict) and res.get("status") and res.get("data"):
+            rows = res["data"]
+            break
+
+        msg = str((res or {}).get("message", "")).lower() if isinstance(res, dict) else ""
+        code = str((res or {}).get("errorcode") or (res or {}).get("errorCode") or "").upper() if isinstance(res, dict) else ""
+        if code in ("AG8001", "AG8002", "AG8003", "AB1004") or "token" in msg:
+            cli.is_authenticated = False
+            if cli.authenticate_session().get("authenticated"):
+                continue
+        elif code == "AB1021" or "rate" in msg or "too many" in msg:
+            time.sleep(1.0 * (attempt + 1))
+            continue
+        else:
+            break
+
+    if not rows:
+        return None
+
+    try:
+        df = pd.DataFrame(rows, columns=["Datetime", "Open", "High", "Low", "Close", "Volume"])
+        df["Datetime"] = pd.to_datetime(df["Datetime"])
+        df = df.set_index("Datetime").sort_index()
+        for col in ["Open", "High", "Low", "Close", "Volume"]:
+            df[col] = pd.to_numeric(df[col], errors="coerce")
+        df = df.dropna(subset=["Close"])
+        if df.empty:
+            return None
+        _CANDLE_CACHE[cache_key] = {"ts": time.time(), "df": df.copy()}
+        return df
+    except Exception as e:
+        logger.debug(f"Failed to parse Angel One candle DataFrame for {symbol}: {e}")
+        return None
+
+
+def compute_intraday_vwap_and_orb(
+    symbol: str,
+    client: Optional[AngelOneReadOnlyMarketClient] = None,
+) -> Optional[Dict[str, Any]]:
+    """
+    Computes genuine intraday institutional microstructure from Angel One 15-min candles:
+      - Session VWAP & distance from VWAP (%)
+      - 15-Minute Opening Range High / Low (first candle of latest trading day)
+      - ORB Breakout confirmation & First-Hour Relative Volume (rvol_intraday)
+    """
+    df = get_angel_historical_df(symbol, days=5, interval="FIFTEEN_MINUTE", client=client)
+    if df is None or df.empty:
+        return None
+
+    try:
+        latest_day = df.index.date[-1]
+        today_df = df[df.index.date == latest_day]
+        prior_df = df[df.index.date < latest_day]
+        if today_df.empty:
+            return None
+
+        typical = (today_df["High"] + today_df["Low"] + today_df["Close"]) / 3.0
+        vol_sum = float(today_df["Volume"].sum())
+        if vol_sum > 0:
+            vwap = round(float((typical * today_df["Volume"]).sum() / vol_sum), 2)
+        else:
+            vwap = round(float(typical.mean()), 2)
+
+        last_price = float(today_df["Close"].iloc[-1])
+        orb_high = round(float(today_df["High"].iloc[0]), 2)
+        orb_low = round(float(today_df["Low"].iloc[0]), 2)
+        vwap_dist_pct = round(((last_price - vwap) / vwap) * 100.0, 2) if vwap > 0 else 0.0
+
+        # Compare today's first candle volume vs average prior-day first-candle volume
+        first_bar_vol = float(today_df["Volume"].iloc[0] or 0.0)
+        rvol_15m = 1.0
+        if not prior_df.empty:
+            prior_first_vols = prior_df.groupby(prior_df.index.date)["Volume"].first()
+            avg_prior = float(prior_first_vols.mean() or 0.0)
+            if avg_prior > 0:
+                rvol_15m = round(first_bar_vol / avg_prior, 2)
+
+        return {
+            "session_date": str(latest_day),
+            "vwap": vwap,
+            "vwap_distance_pct": vwap_dist_pct,
+            "above_vwap": bool(last_price >= vwap),
+            "orb_high": orb_high,
+            "orb_low": orb_low,
+            "orb_breakout": bool(last_price > orb_high and last_price >= vwap),
+            "orb_breakdown": bool(last_price < orb_low),
+            "rvol_15m": rvol_15m,
+            "bars_today": int(len(today_df)),
+            "source": "ANGEL_ONE_15M",
+        }
+    except Exception as e:
+        logger.debug(f"Intraday VWAP/ORB calc error for {symbol}: {e}")
+        return None

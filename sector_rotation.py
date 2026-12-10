@@ -248,12 +248,26 @@ def get_sector_rotation_heatmap(force_refresh: bool = False) -> Dict[str, Any]:
 
     symbols_to_download = [v["symbol"] for v in SECTOR_UNIVERSE.values()] + [BENCHMARK_SYMBOL]
 
+    # Primary: Fetch 100-day daily index candles from Angel One SmartAPI AMXIDX tokens (zero Yahoo dependency)
+    angel_closes: Dict[str, pd.Series] = {}
     try:
-        # Download 3 months of daily data to ensure 20-day SMA + 5-day delta are fully formed
-        df = yf.download(symbols_to_download, period="3mo", progress=False, group_by="ticker")
-    except Exception as e:
-        logger.error(f"Failed to bulk download sector indices: {e}")
-        df = pd.DataFrame()
+        from angel_data_client import get_angel_historical_df, get_angel_client
+        if get_angel_client():
+            for idx_sym in symbols_to_download:
+                a_df = get_angel_historical_df(idx_sym, days=100, interval="ONE_DAY")
+                if a_df is not None and not a_df.empty and "Close" in a_df:
+                    angel_closes[idx_sym] = a_df["Close"]
+    except Exception as e_ang:
+        logger.debug(f"Angel One index batch fallback note: {e_ang}")
+
+    missing_syms = [s for s in symbols_to_download if s not in angel_closes or angel_closes[s].dropna().empty]
+    df = pd.DataFrame()
+    if missing_syms:
+        try:
+            # Fallback to Yahoo Finance ONLY for indices not returned by Angel One
+            df = yf.download(missing_syms, period="3mo", progress=False, group_by="ticker")
+        except Exception as e:
+            logger.error(f"Failed to download missing sector indices: {e}")
 
     results: List[Dict[str, Any]] = []
     leading_sectors: List[str] = []
@@ -261,9 +275,9 @@ def get_sector_rotation_heatmap(force_refresh: bool = False) -> Dict[str, Any]:
     improving_sectors: List[str] = []
     weakening_sectors: List[str] = []
 
-    # Extract benchmark close series
-    bench_close = None
-    if not df.empty and BENCHMARK_SYMBOL in df.columns:
+    # Extract benchmark close series (Angel One priority -> Yahoo fallback)
+    bench_close = angel_closes.get(BENCHMARK_SYMBOL)
+    if (bench_close is None or bench_close.dropna().empty) and not df.empty and BENCHMARK_SYMBOL in df.columns:
         try:
             b_data = df[BENCHMARK_SYMBOL]
             bench_close = b_data['Close'] if 'Close' in b_data else b_data
@@ -283,9 +297,9 @@ def get_sector_rotation_heatmap(force_refresh: bool = False) -> Dict[str, Any]:
 
     for name, meta in SECTOR_UNIVERSE.items():
         sym = meta["symbol"]
-        s_close = None
+        s_close = angel_closes.get(sym)
 
-        if not df.empty and sym in df.columns:
+        if (s_close is None or s_close.dropna().empty) and not df.empty and sym in df.columns:
             try:
                 s_data = df[sym]
                 s_close = s_data['Close'] if 'Close' in s_data else s_data

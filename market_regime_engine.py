@@ -371,11 +371,23 @@ def get_pre_session_regime() -> Dict[str, Any]:
     """
     import yfinance as yf
     try:
-        nifty = yf.Ticker("^NSEI")
-        nifty_hist = nifty.history(period="6mo", interval="1d")
+        nifty_hist = None
+        vix_hist = None
+        try:
+            from angel_data_client import get_angel_historical_df, get_angel_client
+            if get_angel_client():
+                nifty_hist = get_angel_historical_df("^NSEI", days=260, interval="ONE_DAY")
+                vix_hist = get_angel_historical_df("^INDIAVIX", days=100, interval="ONE_DAY")
+        except Exception:
+            pass
 
-        vix = yf.Ticker("^INDIAVIX")
-        vix_hist = vix.history(period="3mo", interval="1d")
+        if nifty_hist is None or nifty_hist.empty or len(nifty_hist) < 30:
+            nifty = yf.Ticker("^NSEI")
+            nifty_hist = nifty.history(period="6mo", interval="1d")
+
+        if vix_hist is None or vix_hist.empty or len(vix_hist) < 5:
+            vix = yf.Ticker("^INDIAVIX")
+            vix_hist = vix.history(period="3mo", interval="1d")
 
         if nifty_hist.empty or len(nifty_hist) < 30:
             return {

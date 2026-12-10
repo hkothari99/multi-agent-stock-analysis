@@ -1716,6 +1716,7 @@ def enforce_global_security_gate():
         "/api/market_lab_scan",
         "/api/regime",
         "/api/sector_agent",
+        "/api/data_health",
         "/performance",
         "/weekly_report",
         "/api/alpha_radar",
@@ -3280,6 +3281,43 @@ def api_sector_agent():
     force_refresh = request.args.get("refresh", "false").lower() == "true"
     data = SectorMomentumAgent().run(force_refresh=force_refresh)
     return jsonify(sanitize_floats(data))
+
+
+@app.route("/api/data_health", methods=["GET"])
+def api_data_health():
+    """
+    Reports live status and telemetry across all data feeds:
+      Angel One SmartAPI (Primary OHLCV/15m/LTP) -> Screener.in -> NSE Official Feed -> Yahoo Fallback.
+    """
+    from data_sources import get_data_feed_telemetry
+    from angel_data_client import get_angel_client
+
+    angel_ok = False
+    try:
+        cli = get_angel_client()
+        angel_ok = bool(cli and getattr(cli, "is_authenticated", False))
+    except Exception:
+        angel_ok = False
+
+    telemetry = get_data_feed_telemetry()
+    primary_hits = (
+        telemetry.get("angel_candles", 0)
+        + telemetry.get("angel_live_quotes", 0)
+        + telemetry.get("angel_intraday_15m", 0)
+        + telemetry.get("screener_fundamentals", 0)
+        + telemetry.get("scrip_master_resolutions", 0)
+    )
+    fallback_hits = telemetry.get("yahoo_candles_fallback", 0) + telemetry.get("yahoo_info_fallback", 0)
+    total_hits = primary_hits + fallback_hits
+    independence_pct = round((primary_hits / total_hits) * 100.0, 1) if total_hits > 0 else 100.0
+
+    return jsonify({
+        "status": "ok",
+        "primary_engine": "ANGEL_ONE_SMARTAPI + SCREENER_IN + NSE_OFFICIAL" if angel_ok else "YFINANCE_FALLBACK",
+        "angel_smartapi_authenticated": angel_ok,
+        "yahoo_independence_pct": independence_pct,
+        "telemetry": telemetry,
+    })
 
 
 @app.route("/social_sentiment", methods=["GET"])

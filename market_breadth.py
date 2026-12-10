@@ -161,23 +161,38 @@ def get_fallback_breadth() -> Dict[str, Any]:
 
 
 def compute_live_breadth() -> Dict[str, Any]:
-    """Scans the representative market bellwether basket to compute live breadth."""
+    """Scans the representative market bellwether basket (Angel One primary -> Yahoo fallback)."""
     results = []
+    missing_syms = []
     try:
-        # Download batch data for benchmark basket
-        tickers = " ".join(BENCHMARK_BASKET)
-        data = yf.download(tickers, period="6mo", interval="1d", group_by="ticker", progress=False, threads=True)
-
-        for sym in BENCHMARK_BASKET:
-            try:
-                df = data[sym] if sym in data else None
-                res = calculate_stock_breadth_indicators(df)
+        from angel_data_client import get_angel_client, get_angel_historical_df
+        if get_angel_client():
+            for sym in BENCHMARK_BASKET:
+                df_a = get_angel_historical_df(sym, days=220, interval="ONE_DAY")
+                res = calculate_stock_breadth_indicators(df_a) if df_a is not None else None
                 if res:
                     results.append(res)
-            except Exception:
-                continue
-    except Exception as e:
-        logger.warning(f"Error fetching live breadth batch: {e}")
+                else:
+                    missing_syms.append(sym)
+        else:
+            missing_syms = list(BENCHMARK_BASKET)
+    except Exception:
+        missing_syms = list(BENCHMARK_BASKET)
+
+    if missing_syms:
+        try:
+            tickers = " ".join(missing_syms)
+            data = yf.download(tickers, period="6mo", interval="1d", group_by="ticker", progress=False, threads=True)
+            for sym in missing_syms:
+                try:
+                    df = data[sym] if sym in data else (data if len(missing_syms) == 1 else None)
+                    res = calculate_stock_breadth_indicators(df)
+                    if res:
+                        results.append(res)
+                except Exception:
+                    continue
+        except Exception as e:
+            logger.warning(f"Error fetching fallback breadth batch: {e}")
 
     if results:
         return compute_breadth_from_metrics(results)
