@@ -271,6 +271,7 @@ class TestPortableTursoAdapter(unittest.TestCase):
             init_paper_trading_db()
             now_ist = get_ist_now().replace(hour=11, minute=30, second=0, microsecond=0)
             recent_ts = (now_ist - timedelta(seconds=60)).astimezone(timezone.utc).isoformat()
+            entry_ts = (now_ist - timedelta(days=2)).astimezone(timezone.utc).isoformat()
             conn = get_db_connection()
             cur = conn.cursor()
             cur.execute("""
@@ -279,10 +280,10 @@ class TestPortableTursoAdapter(unittest.TestCase):
                 trade_type, allocated_capital, entry_price, quantity, position_value,
                 stop_loss, target_1, target_2, confidence, status, current_price,
                 price_source, price_updated_at, expiry_days
-            ) VALUES ('2026-11-20T10:00:00+00:00', 1, 'TESTGUARD', 'Guard Co', 'swing', 'VCP',
+            ) VALUES (?, 1, 'TESTGUARD', 'Guard Co', 'swing', 'VCP',
                 'PAPER', 10000.0, 500.0, 20, 10000.0, 475.0, 550.0, 590.0, 8, 'OPEN', 525.0,
                 'ANGEL_ONE', ?, 15)
-            """, (recent_ts,))
+            """, (entry_ts, recent_ts))
             tid = cur.lastrowid
             conn.commit()
             conn.close()

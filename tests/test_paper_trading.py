@@ -3,6 +3,7 @@ Test Suite for 15-Day Forward Paper Trading Engine
 """
 import os
 import unittest
+from datetime import datetime, timezone, timedelta
 from paper_trading_engine import (
     init_paper_trading_db, log_paper_trade, get_paper_trading_summary,
     calculate_paper_trade_pnl, update_paper_trades_live,
@@ -10,6 +11,10 @@ from paper_trading_engine import (
     get_current_trial_day, ALLOCATION_PER_TRADE,
     evaluate_swing_momentum_continuation, reactivate_expired_swing_trade
 )
+
+
+def _rel_ts(days_ago: int = 2) -> str:
+    return (datetime.now(timezone.utc) - timedelta(days=days_ago)).isoformat()
 
 
 class TestPaperTradingEngine(unittest.TestCase):
@@ -159,9 +164,9 @@ class TestPaperTradingEngine(unittest.TestCase):
             timestamp, trial_day, symbol, company_name, horizon, strategy_name,
             trade_type, allocated_capital, entry_price, quantity, position_value,
             stop_loss, target_1, target_2, confidence, status, current_price, notes
-        ) VALUES ('2026-11-02T10:00:00+00:00', 1, 'TESTEXPIRED', 'Test Expired Ltd', 'swing', 'Minervini VCP',
+        ) VALUES (?, 1, 'TESTEXPIRED', 'Test Expired Ltd', 'swing', 'Minervini VCP',
             'PAPER', 10000.0, 100.0, 100, 10000.0, 90.0, 120.0, 135.0, 8, 'OPEN', 105.0, 'Estimated hold: 5 to 7 Trading Days')
-        """)
+        """, (_rel_ts(30),))
         tid = cur.lastrowid
         conn.commit()
         conn.close()
@@ -189,9 +194,9 @@ class TestPaperTradingEngine(unittest.TestCase):
             timestamp, trial_day, symbol, company_name, horizon, strategy_name,
             trade_type, allocated_capital, entry_price, quantity, position_value,
             stop_loss, target_1, target_2, confidence, status, current_price, notes
-        ) VALUES ('2026-11-16T10:00:00+00:00', 1, 'TESTSLHIT', 'Test SL Ltd', 'swing', 'Minervini VCP',
+        ) VALUES (?, 1, 'TESTSLHIT', 'Test SL Ltd', 'swing', 'Minervini VCP',
             'PAPER', 10000.0, 200.0, 50, 10000.0, 190.0, 225.0, 240.0, 8, 'OPEN', 200.0, 'Fresh setup')
-        """)
+        """, (_rel_ts(2),))
         tid = cur.lastrowid
         conn.commit()
         conn.close()
@@ -212,9 +217,9 @@ class TestPaperTradingEngine(unittest.TestCase):
             timestamp, trial_day, symbol, company_name, horizon, strategy_name,
             trade_type, allocated_capital, entry_price, quantity, position_value,
             stop_loss, target_1, target_2, confidence, status, current_price, notes
-        ) VALUES ('2026-11-16T10:00:00+00:00', 1, 'TESTT2HIT', 'Test T2 Ltd', 'swing', 'Minervini VCP',
+        ) VALUES (?, 1, 'TESTT2HIT', 'Test T2 Ltd', 'swing', 'Minervini VCP',
             'PAPER', 10000.0, 300.0, 33, 9900.0, 285.0, 335.0, 360.0, 8, 'OPEN', 300.0, 'Fresh setup')
-        """)
+        """, (_rel_ts(2),))
         tid = cur.lastrowid
         conn.commit()
         conn.close()
@@ -246,9 +251,9 @@ class TestPaperTradingEngine(unittest.TestCase):
             timestamp, trial_day, symbol, company_name, horizon, strategy_name,
             trade_type, allocated_capital, entry_price, quantity, position_value,
             stop_loss, target_1, target_2, confidence, status, current_price, expiry_days, notes
-        ) VALUES ('2026-11-20T10:00:00+00:00', 1, 'TESTDAYHIGH', 'Test Day High Ltd', 'swing', 'Minervini VCP',
+        ) VALUES (?, 1, 'TESTDAYHIGH', 'Test Day High Ltd', 'swing', 'Minervini VCP',
             'PAPER', 10000.0, 100.0, 100, 10000.0, 95.0, 110.0, 120.0, 8, 'OPEN', 102.0, 15, 'Swing setup')
-        """)
+        """, (_rel_ts(2),))
         tid = cur.lastrowid
         conn.commit()
         conn.close()
@@ -274,18 +279,18 @@ class TestPaperTradingEngine(unittest.TestCase):
             timestamp, trial_day, symbol, company_name, horizon, strategy_name,
             trade_type, allocated_capital, entry_price, quantity, position_value,
             stop_loss, target_1, target_2, confidence, status, current_price, expiry_days, notes
-        ) VALUES ('2026-11-20T10:00:00+00:00', 1, 'TESTINT2', 'Test T2 Intraday', 'swing', 'Minervini VCP',
+        ) VALUES (?, 1, 'TESTINT2', 'Test T2 Intraday', 'swing', 'Minervini VCP',
             'PAPER', 10000.0, 100.0, 100, 10000.0, 94.0, 110.0, 120.0, 8, 'OPEN', 105.0, 15, 'Swing setup')
-        """)
+        """, (_rel_ts(2),))
         t2_id = cur.lastrowid
         cur.execute("""
         INSERT INTO paper_trades (
             timestamp, trial_day, symbol, company_name, horizon, strategy_name,
             trade_type, allocated_capital, entry_price, quantity, position_value,
             stop_loss, target_1, target_2, confidence, status, current_price, expiry_days, notes
-        ) VALUES ('2026-11-20T10:00:00+00:00', 1, 'TESTINSL', 'Test SL Intraday', 'swing', 'Minervini VCP',
+        ) VALUES (?, 1, 'TESTINSL', 'Test SL Intraday', 'swing', 'Minervini VCP',
             'PAPER', 10000.0, 100.0, 100, 10000.0, 95.0, 110.0, 120.0, 8, 'OPEN', 99.0, 15, 'Swing setup')
-        """)
+        """, (_rel_ts(2),))
         sl_id = cur.lastrowid
         conn.commit()
         conn.close()
@@ -468,15 +473,15 @@ class TestPaperTradingEngine(unittest.TestCase):
 
         conn = get_db_connection()
         cur = conn.cursor()
-        # Insert an aged stagnant swing trade (Nov 3, >15 market days old, -1.5% loss)
+        # Insert an aged stagnant swing trade (>15 market days old, -1.5% loss)
         cur.execute("""
         INSERT INTO paper_trades (
             timestamp, trial_day, symbol, company_name, horizon, strategy_name,
             trade_type, allocated_capital, entry_price, quantity, position_value,
             stop_loss, target_1, target_2, confidence, status, current_price, expiry_days, notes
-        ) VALUES ('2026-11-03T10:00:00+00:00', 1, 'RECLTD', 'REC Ltd', 'swing', 'Test Stagnant',
+        ) VALUES (?, 1, 'RECLTD', 'REC Ltd', 'swing', 'Test Stagnant',
             'PAPER', 10000.0, 500.0, 20, 10000.0, 470.0, 540.0, 580.0, 7, 'OPEN', 492.5, 30, 'Stagnant laggard')
-        """)
+        """, (_rel_ts(26),))
         stagnant_id = cur.lastrowid
 
         # Insert an aged T1-protected winner (should NEVER be pruned by stagnant pruner)
@@ -485,9 +490,9 @@ class TestPaperTradingEngine(unittest.TestCase):
             timestamp, trial_day, symbol, company_name, horizon, strategy_name,
             trade_type, allocated_capital, entry_price, quantity, position_value,
             stop_loss, target_1, target_2, confidence, status, current_price, trigger_stage, expiry_days, notes
-        ) VALUES ('2026-11-03T10:00:00+00:00', 1, 'OFSS', 'Oracle Fin', 'swing', 'Test Winner',
+        ) VALUES (?, 1, 'OFSS', 'Oracle Fin', 'swing', 'Test Winner',
             'PAPER', 10000.0, 1000.0, 10, 10000.0, 1000.0, 1100.0, 1200.0, 9, 'OPEN', 1002.0, 'TARGET_1_HIT', 30, 'Protected T1')
-        """)
+        """, (_rel_ts(26),))
         winner_id = cur.lastrowid
         conn.commit()
         conn.close()
@@ -545,9 +550,9 @@ class TestPaperTradingEngine(unittest.TestCase):
             timestamp, trial_day, symbol, company_name, horizon, strategy_name,
             trade_type, allocated_capital, entry_price, quantity, position_value,
             stop_loss, target_1, target_2, confidence, status, current_price, expiry_days, notes
-        ) VALUES ('2026-11-20T10:00:00+00:00', 1, 'TESTCUSHION', 'Test Cushion Ltd', 'swing', 'Minervini VCP',
+        ) VALUES (?, 1, 'TESTCUSHION', 'Test Cushion Ltd', 'swing', 'Minervini VCP',
             'PAPER', 10000.0, 100.0, 100, 10000.0, 95.0, 110.0, 130.0, 8, 'OPEN', 102.0, 15, 'Swing setup')
-        """)
+        """, (_rel_ts(2),))
         cid = cur.lastrowid
         conn.commit()
         conn.close()

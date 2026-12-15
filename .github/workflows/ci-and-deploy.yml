@@ -37,7 +37,9 @@ jobs:
             tests/test_tradingagents_suite.py \
             tests/test_suite_v3.py \
             tests/test_trading_memory.py \
-            tests/test_pre_trade_discipline_gate.py -v
+            tests/test_pre_trade_discipline_gate.py \
+            tests/test_trade_lifecycle.py \
+            tests/test_wave_upgrades.py -v
 
   deploy_embarko:
     needs: test
