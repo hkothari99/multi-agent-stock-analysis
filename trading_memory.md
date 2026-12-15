@@ -788,3 +788,10 @@ Continuous self-learning post-mortem log tracking trade setups, Alpha vs NIFTY 5
 
 ---
 
+### [10 Dec 2026 16:06] SBIN (SWING) · Outcome: EXPIRED
+- **Net Return**: -0.86% | **NIFTY Benchmark**: -0.94% | **Alpha vs Benchmark**: **+0.08%**
+- **Levels**: Entry: ₹1,135.70 ➔ Exit: ₹1,130.50
+- **Institutional Lesson**: Trade expired over time horizon. Closed at ₹1,130.50 with -0.86% net return.
+
+---
+

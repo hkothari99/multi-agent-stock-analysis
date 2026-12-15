@@ -80,3 +80,6 @@ Thumbs.db
 tests/test_trading_memory.md
 tests/test_paper_signals.db*
 tests/*_backup.db
+
+# Archify working artifacts (curated outputs live in docs/visuals/)
+.archify/

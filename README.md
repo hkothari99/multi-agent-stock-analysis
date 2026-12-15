@@ -1,92 +1,95 @@
 # NSE Quant Terminal & Multi-Agent Telegram Stock Assistant
 
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](requirements.txt)
-[![Strategies](https://img.shields.io/badge/Quant%20Strategies-57%20Active-blue)](strategies/)
-[![NSE Universe](https://img.shields.io/badge/NSE%20Universe-2%2C677%20Equities-6f42c1)](universe_expanded.json)
+[![Strategies](https://img.shields.io/badge/Quant%20Strategies-57%20Active-blue)](strategies/registry.py)
+[![Agents](https://img.shields.io/badge/Multi--Agent%20Pipeline-9%20Roles-0ea5e9)](tradingagents_graph.py)
+[![Data Spine](https://img.shields.io/badge/Primary%20Feed-Angel%20One%20SmartAPI%20%2B%20WS-orange)](angel_data_client.py)
+[![Tests](https://img.shields.io/badge/Unit%20Tests-238%20Passing-22c55e)](tests/)
 [![Live Cloud](https://img.shields.io/badge/Cloud-Live%2024%2F7-brightgreen)](https://hardik-quant-terminal.embarko.app)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-An automated Indian equity (NSE) research, institutional flow tracker, and paper-trading assistant that runs 24/7 in the cloud and delivers filtered, risk-checked alerts straight to Telegram—without needing a laptop turned on.
+An automated Indian equity (NSE) research terminal, institutional flow tracker, and forward paper-trading engine powered by **Angel One SmartAPI (`SmartWebSocketV2`)**, **57 quantitative strategy plugins**, and a **9-role Multi-Agent Arbitration Pipeline**—running 24/7 in the cloud with Telegram alerts and read-only broker isolation.
 
-> **Live Cloud Deployment:** [https://hardik-quant-terminal.embarko.app](https://hardik-quant-terminal.embarko.app)
-
----
-
-## Project Overview
-
-- **Problem:** Retail Indian stock traders spend 2–3 hours daily checking 2,600+ NSE charts, FII/DII flows, `>= ₹10 Cr` block/bulk deals, and volume spurts across scattered websites—leading to missed breakouts or impulsive entries without structured risk checks.
-- **Solution:** I built a 24/7 cloud-hosted automation platform that screens 2,677 NSE stocks across 57 technical/quantitative setups, ingests live and previous-day NSE institutional deals (`>= ₹10 Cr`) and volume gainers, runs a multi-agent Bull vs. Bear evaluation, and sends high-conviction BUY/exit alerts plus interactive commands (`/deals`, `/gainers`, `report <SYMBOL>`, `undo`, `reset circuit`) on Telegram—enforced by read-only broker access and a 3-loss circuit-breaker kill switch requiring manual reset.
-- **Tech Stack:** Python, Flask, SQLite (WAL + FTS5) with Turso libSQL HTTP sync, Pandas, NumPy, Angel One SmartAPI, NSE live/snapshot APIs, `yfinance`, Telegram Bot API, Multi-Agent LLM Debate (Claude/OpenAI with deterministic rule fallback), and scheduled cloud crons (`embarko.json` / Ubuntu systemd).
-- **My Contribution:** Designed the 7-layer modular backend, implemented the 57-strategy scanner, NSE large-deal & volume-gainer scraper (`nse_market_feed.py`), multi-agent Bull/Bear/Risk-Veto pipeline, SQLite/Telegram forward paper-trading ledger with post-tax math, and cloud cron deployment.
-- **Impact:** Automated institutional deal ingestion (filtering live block deals and 125+ previous-day large deals) and multi-strategy evaluation across 2,677 stocks every few minutes, replacing ~2–3 hours/day of manual screening while remaining covered by automated unit and integration tests.
+> **Live Cloud Terminal:** [https://hardik-quant-terminal.embarko.app](https://hardik-quant-terminal.embarko.app) · **Paper Trial:** [/paper_trades](https://hardik-quant-terminal.embarko.app/paper_trades) · **Market-Lab 24 Suite:** [/market_lab_backtest](https://hardik-quant-terminal.embarko.app/market_lab_backtest?format=html)
 
 ---
 
-## Key Features
+## Visual Architecture & Codebase Atlas
 
-### 1. NSE Institutional Flow & Volume Intelligence
-- **Live & Previous-Day Large Deals (`nse_market_feed.py`):** Pulls today's live NSE block deals (`/api/block-deal`) and previous session EOD block/bulk deals (`/api/snapshot-capital-market-largedeal`), filtering exclusively for institutional transactions `>= ₹10 Crore`.
-- **Volume Spurts (`>= 2x` Weekly Avg):** Tracks unusual equity volume expansion (`/api/live-analysis-volume-gainers`) and automatically prioritizes those tickers inside the Stage-1 scanner universe.
-- **FII/DII & Market Breadth (`fii_dii_tracker.py`, `market_breadth.py`, `sector_rotation.py`):** Summarizes FII/DII net cash activity, NSE advance/decline breadth, and 20-day Mansfield Relative Strength across 12 NSE sectoral indices, injecting context into the 09:15 IST morning bell on Telegram.
+> Standalone interactive HTML artifacts are also included in [`docs/visuals/`](docs/visuals/) ([`system-architecture.html`](docs/visuals/system-architecture.html), [`project-overview.html`](docs/visuals/project-overview.html)). Download and open them locally in any browser for interactive node zoom, focus lenses, step-by-step walkthroughs, and clickable source links.
 
-### 2. Multi-Agent Debate & Arbitration Pipeline (`agents/`, `tradingagents_graph.py`, `llm.py`)
-Before any alert is sent, every shortlisted stock goes through a structured role-separated pipeline so a single bullish indicator cannot push a bad trade:
+### 1. System Architecture & Trust Boundaries
+![System Architecture & Trust Boundaries](docs/visuals/system-architecture.png)
 
-| Agent / Stage | Module | Role & What It Does |
+### 2. Whole-Repo Code Analysis Atlas (`202` Files · `389` Dependencies · `1,117` Functions)
+![Code Analysis Radial Dependency Atlas](docs/visuals/code-analysis-atlas.png)
+
+### 3. One-Page Project Explainer Snapshot
+![Interactive Project Explainer Overview](docs/visuals/project-overview.png)
+
+---
+
+## Problem, Solution & Measurable Impact
+
+- **Problem:** Retail Indian stock traders spend 2–3 hours daily checking charts, FII/DII flows, `>= ₹10 Cr` NSE block/bulk deals, and sectoral momentum across fragmented portals—leading to missed setups or undisciplined entries.
+- **Solution:** I built a 24/7 cloud-hosted automation platform combining an **Angel One SmartAPI + `SmartWebSocketV2`** data spine (`angel_data_client.py`), official NSE institutional deal/volume/option-chain ingestion, **Screener.in** fundamentals, **57 quantitative strategies**, a **9-role multi-agent debate & risk-veto pipeline**, and a closed-loop forward paper-trading engine with **50% `T1` partial scale-out** and **FTS5 Bayesian memory**—controlled via web dashboard (`62` Flask routes) and interactive Telegram bot commands.
+- **Tech Stack:** Python, Flask (`Gunicorn`), Angel One SmartAPI & `SmartWebSocketV2`, NSE Official APIs, Screener.in, SQLite (`WAL` + `FTS5`) + Turso libSQL HTTP (`Hrana v2`), Pandas, NumPy, Lightweight Charts, Docker, Embarko cloud cron schedules, and Multi-Agent LLM Debate (Claude / OpenAI with deterministic fallback).
+- **My Contribution:** Architected the end-to-end 9-role pipeline (including `SectorMomentumAgent`, numeric grounding verifier, and unilateral Risk Officer), built the read-only Angel One SmartAPI/WebSocket client, 57-strategy registry, Finance Act 2024 after-tax backtesting engines (`backtest_engine.py`, `market_lab_engine.py`, `vector_grid_optimizer.py`), distributed cluster leader leases, and automated test suites.
+- **Impact:** Screens expanded multi-cap NSE equities (`2,677` stocks when `universe_expanded.json` is built) across `57` quantitative setups continuously during market hours with `0` real-order risk, `58%` modular convergence around the zero-trust Angel One spine (`42/72` modules), and `238` passing unit tests across `25` test modules.
+
+---
+
+## Multi-Agent Pipeline (`9` Roles)
+
+```mermaid
+flowchart LR
+    Feed["Angel One + NSE + Screener"] --> Sector["1. Sector Momentum Agent"]
+    Sector --> Scout["2. Universe Scout & 57 Strategies"]
+    Scout --> Analysts["3. 4-Specialist Analysts"]
+    Analysts --> Debate["4. Bull vs Bear Debate"]
+    Debate --> Judge["5. Chief Judge + Grounding Check"]
+    FTS["Bayesian FTS5 Memory"] -.-> Judge
+    Judge --> Trader["6. Trader Sizing & 2:1 R:R"]
+    Trader --> Risk["7. Tri-Profile Risk + 9-Filter Veto"]
+    Risk -->|Approved| Paper["8. Paper Engine (50% T1 Scale-Out)"]
+    Risk -->|Approved| Bot["9. Telegram Messenger & Bells"]
+    Paper -.-> FTS
+```
+
+| Stage / Agent | Module(s) | Core Responsibility |
 | :--- | :--- | :--- |
-| **Scout / Universe Screener** | `data_sources.py`, `nse_market_feed.py` | Scans **2,677 NSE equities** plus live/previous-day `>= ₹10 Cr` block/bulk deals and `>= 2x` volume spurts into candidate bundles. |
-| **Analyst Team (4 Specialists)** | `tradingagents_graph.py`, `llm.py` | **Fundamental** (valuation, ROCE, broker targets), **Technical** (trend, 8/20/50/200 MA, RVOL, 52W range), **Sentiment** (SEBI insider filings, retail vs. smart money), and **News** (macro catalysts & sector tailwinds). |
-| **Bull Agent** | `agents/specialists.py`, `tradingagents_graph.py` | Scores upside momentum, volume expansion, breakout strength, and positive catalysts across multi-round debate. |
-| **Bear Agent** | `agents/specialists.py`, `tradingagents_graph.py` | Argues the counter-case: overhead resistance, weak participation, breakdown risk, and negative news headwinds. |
-| **Chief Judge / Fund Manager** | `agents/judge.py`, `llm.py`, `tradingagents_graph.py` | Arbitrates Bull vs. Bear net score, runs **anti-hallucination grounding verification** (`verify_grounding` rejects untraced numbers), checks Bayesian FTS5 memory edge, and computes Entry, SL, T1/T2, and post-tax net return. |
-| **Trader Agent** | `tradingagents_graph.py`, `risk/sizing.py` | Sizes the position and validates risk/reward (`>= 2:1`) and Indian Finance Act 2024 statutory costs (20% STCG + DP/brokerage friction). |
-| **Tri-Profile Risk Team & Risk Officer** | `risk/officer.py`, `risk_engine.py`, `tradingagents_graph.py` | Conservative, Neutral, and Aggressive risk evaluators paired with an **Independent Risk Officer holding unilateral veto power** over earnings blackouts, circuit bands, sector concentration caps, and high cost-friction trades. |
-| **Messenger Agent** | `app.py`, `telegram_alerts.py` | Delivers high-conviction (`>= 8/10`) BUY/exit alerts to Telegram with anti-noise cooldowns and handles `/deals`, `/gainers`, and `report <SYMBOL>`. |
-
-- **57 Quantitative Strategy Plugins (`strategies/`):** Runs alongside the debate pipeline, covering Minervini VCP, Weinstein Stage 2, Raschke Holy Grail & Turtle Soup, Wealth Star 10 EMA pullback, 52-week high breakouts, and SMC order blocks.
-- **LLM + Deterministic Fallback (`llm.py`):** Supports Claude (`ANTHROPIC_API_KEY` / Claude CLI) and OpenAI (`OPENAI_API_KEY`), with a fast rule-based deterministic fallback (`LLM_PROVIDER=deterministic`) so scheduled scans never stall or incur runaway token costs.
-
-### 3. Human-in-the-Loop Guardrails & Paper-Trade Ledger
-- **Read-Only Broker Access (`angel_data_client.py`):** Authenticates with Angel One SmartAPI (auto-TOTP) purely for live OHLC quotes; order placement/modification/cancellation calls are blocked at client level so no unattended code can move real money.
-- **Independent Risk Officer & Circuit Breaker (`risk_engine.py`, `signals_tracker.py`):** Enforces earnings blackouts, circuit-band proximity checks, sector concentration caps, and automatically halts scanning after 3 consecutive stop-loss hits until manually reset (`/reset circuit`).
-- **Forward Paper Trading (`paper_trading_engine.py`):** Logs paper positions, tracks live targets/stop-losses during NSE hours, trails stops on Target 1 hit, and reports realized/unrealized P&L on the dashboard and daily EOD Telegram digest.
-
-### 4. 24/7 Cloud Automation & Telegram Control
-- **Zero-Laptop Operation:** Runs continuously via Embarko HTTP cron schedules (`*/5 9-15 * * 1-5` for market-hour scans and `35 15 * * 1-5` for EOD close audit in `embarko.json`) or on an Ubuntu VPS (`deploy_oracle_vps.sh`).
-- **Cluster Coordination (`core/cluster_coordination.py`):** Coordinates single-leader scanning across local and cloud nodes so duplicate Telegram alerts are prevented.
-- **Interactive Telegram Commands:**
-  - `/deals` — Today's live NSE block deals + previous-day `>= ₹10 Cr` institutional BUY deals
-  - `/gainers` — Live NSE equities showing `>= 2x` weekly volume spurts
-  - `report <SYMBOL>` — On-demand multi-agent analysis for any NSE stock
-  - `status` / `performance` / `weekly` — Portfolio summary, win-rate, and P&L audit
-  - `undo` / `reset circuit` — Revert the last manual log or re-arm the circuit breaker
+| **1. Sector Momentum Agent** | `sector_momentum_agent.py`, `sector_rotation.py` | Evaluates live NSE `/api/allIndices` breadth & 20-day Mansfield Relative Strength to tag `LEADING`/`IMPROVING` vs `LAGGING` sectors upstream. |
+| **2. Universe Scout** | `universe_manager.py`, `data_sources.py`, `nse_market_feed.py` | Combines multi-cap NSE tickers (`universe_expanded.json`), `>= ₹10 Cr` NSE block/large deals, and `>= 2x` volume gainers via Angel One OHLCV + Screener fundamentals. |
+| **3. Analyst Team (4 Specialists)** | `tradingagents_graph.py`, `llm.py` | **Fundamental** (P/E, ROCE, cash flow), **Technical** (8/20/50/200 MA, VWAP/ORB, RVOL), **Sentiment** (SEBI insider filings, retail vs smart money), and **News** catalysts. |
+| **4. Bull & Bear Researchers** | `llm.py`, `tradingagents_graph.py` | Multi-round adversarial pitch & rebuttal weighing breakout momentum against overhead resistance and macro headwinds. |
+| **5. Chief Judge + Grounding** | `scoring.py`, `llm.py` | Arbitrates consensus verdict and runs [`verify_grounding`](scoring.py#L42) so LLM-cited figures must match the raw evidence bundle. |
+| **6. Trader Agent** | `scoring.py`, `risk_engine.py` | Formulates entry zone, Stop-Loss, `T1`/`T2`, `>= 1:2` risk/reward, and statutory Finance Act 2024 taxes (`20%` STCG Swing / `30%` Intraday + `₹14.75` DP fee). |
+| **7. Tri-Profile Risk & Officer** | `risk_engine.py`, `pre_trade_discipline_gate.py` | Enforces `9` risk checks (earnings blackouts, ASM/GSM surveillance, circuit bands, max `2` per sector, `35%` cost hurdle, VIX/crude regime, `3`-loss circuit breaker). |
+| **8. Paper & Lifecycle Engine** | `paper_trading_engine.py`, `trade_lifecycle.py` | Simulated forward ledger with `50%` partial profit booking at `T1` (recycling principal into `available_cash`), trailing SL cushion, and `FTS5` reflection logging. |
+| **9. Messenger Agent** | `app.py`, `telegram_alerts.py` | Dispatches cluster-deduplicated Open (`09:15 IST`), Gap (`09:20 IST`), Hourly Pulse, and Closing (`15:25–15:45 IST`) bells + interactive Telegram commands. |
 
 ---
 
-## Architecture
+## Core Platform Capabilities
 
-```
-+-----------------------------------------------------------------------+
-|  Interfaces: Web Dashboard (dashboard.html + SSE)  |  Telegram Bot    |
-+-----------------------------------+-----------------------------------+
-                                    |
-+-----------------------------------v-----------------------------------+
-|  Flask App & Security Gate (app.py)                                   |
-|  - Constant-time access key / CRON_SECRET auth                        |
-|  - Cloud cron endpoints (/api/cron/scan, /api/cron/monitor)           |
-|  - Cluster leader lease & daily bell deduplication                    |
-+-----------------------------------+-----------------------------------+
-                                    |
-       +----------------------------+----------------------------+
-       v                            v                            v
-+--------------+           +------------------+        +----------------+
-| Market Data  |           | Quant & Agents   |        | Risk & Storage |
-| - Angel One  |           | - 57 Strategies  |        | - Risk Veto    |
-| - NSE Deals  |           | - Bull vs Bear   |        | - Circuit Brk  |
-| - FII / DII  |           | - Bayesian Mem   |        | - SQLite WAL / |
-| - yfinance   |           |   (FTS5 recall)  |        |   Turso HTTP   |
-+--------------+           +------------------+        +----------------+
-```
+### Angel One Primary Spine & Read-Only Guardrails (`angel_data_client.py`)
+- **Zero-Trust Order Veto:** `placeOrder`, `modifyOrder`, `cancelOrder`, `getHolding`, and `getPosition` explicitly raise hard exceptions so no unattended scan or agent can touch real brokerage funds.
+- **Unified OHLCV & `SmartWebSocketV2`:** `fetch_ohlcv_angel_first` serves historical daily/15m candles and real-time `_WS_LTP_CACHE` WebSocket ticks first, keeping `yfinance` strictly as a last-resort fallback.
+- **Data Health Telemetry (`/api/data_health`):** Reports Angel authentication status, live WebSocket tick count (`ws_stream`), Yahoo independence %, and circuit-breaker state (`circuit_breaker_tripped`).
+
+### Quantitative Suites & Institutional Validation
+- **57 Quantitative Strategy Plugins (`strategies/registry.py`):** Includes Minervini VCP, Weinstein Stage 2, Raschke Holy Grail & Turtle Soup, Wealth Star 10 EMA, CANSLIM, Tori Trades Trendlines, MTF Swing ScanX, Triple RSI, and 23 Market-Lab swing setups.
+- **Walk-Forward & Vectorized Backtesting (`backtest_engine.py`, `market_lab_engine.py`, `vector_grid_optimizer.py`):** Models realistic delivery STT (`0.20%`), DP fees (`₹14.75` inclusive of GST), STCG/speculative taxes, stateful `SuperTrend(10,3)`, and non-lookahead next-bar `ORB` fills.
+- **Alpha Radar & Live Options Pulse (`alpha_radar.py`):** Combines Angel 1Y daily swings with live NSE Option Chain Put-Call Ratio (`PCR`) and `Max Pain` strike calculation.
+- **Cluster Coordination (`core/cluster_coordination.py`, `core/db_adapter.py`):** Shares state via local SQLite `WAL` or Turso Cloud `Hrana v2` HTTP with thread-local sessions and leader leases (`PRIMARY_ANGEL` preempting `CLOUD_STANDBY`).
+
+### Interactive Telegram Commands
+- `/scan` or `picks` — Runs an on-demand Angel One + 57-strategy screen
+- `/deals` — Live NSE block deals + previous-day `>= ₹10 Cr` institutional deals
+- `/gainers` — Live NSE volume spurts (`>= 2x` weekly average)
+- `report <SYMBOL>` — Live 9-agent analysis & Entry/SL/Target levels for any stock
+- `/paper`, `my trades`, `weekly`, `status` — Live 30-day paper ledger & win-rate summary
+- `bought <SYM> <PRICE>` / `sold <SYM> <PRICE>` / `undo` / `reset circuit` — Personal trade tracking & kill-switch reset
 
 ---
 
@@ -102,60 +105,68 @@ pip install -r requirements.txt
 ```
 
 ### 2. Configure environment variables
-Copy `.env.example` to `.env` and fill in your own keys:
 ```bash
 cp .env.example .env
 ```
-Core variables:
-- `DASHBOARD_ACCESS_KEY` — Protects admin/API endpoints
-- `TELEGRAM_BOT_TOKEN` & `TELEGRAM_CHAT_ID` — Enables live Telegram alerts and bot commands
-- `ANGELONE_API_KEY`, `ANGELONE_CLIENT_ID`, `ANGELONE_PIN`, `ANGELONE_TOTP_SECRET` — Optional read-only Angel One live quotes (falls back cleanly to `yfinance` if omitted)
-- `TURSO_DATABASE_URL` & `TURSO_AUTH_TOKEN` — Optional remote libSQL sync (uses local SQLite WAL by default)
+Key environment variables (never commit `.env`):
+- `DASHBOARD_ACCESS_KEY` — Protects admin endpoints, `/config`, and `/vector_grid`
+- `ANGEL_API_KEY`, `ANGEL_CLIENT_CODE`, `ANGEL_PIN`, `ANGEL_TOTP_KEY`, `ANGEL_READ_ONLY_ENFORCED=true` — Read-only Angel One SmartAPI & `SmartWebSocketV2` credentials
+- `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `TELEGRAM_WEBHOOK_SECRET` — Telegram bot notifications & webhook verification
+- `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` — Optional remote Turso libSQL sync (`signals.db` local WAL used by default)
+- `CRON_SECRET` — Bearer token for cloud cron endpoints (`/api/cron/scan`, `/api/cron/monitor`)
 
 ### 3. Run locally
 ```bash
-python app.py
+python main.py
+# Or with Gunicorn (single worker + 8 threads):
+gunicorn -w 1 -k gthread --threads 8 --timeout 120 -b 0.0.0.0:5000 app:app
 ```
-Open `http://127.0.0.1:5000` in your browser, or query `/health`, `/api/market/block_deals`, and `/api/market/volume_gainers`.
+Open `http://127.0.0.1:5000` for the main dashboard, `/paper_trades` for the 30-day paper ledger, or `/market_lab_backtest?format=html` for the 24-strategy backtest lab.
 
 ---
 
 ## Verification & Tests
 
-Run the core integration, cloud scanner, database parity, paper trading, and NSE deal test suites:
+Run the full automated unit test suite (`25` modules, `238` passing unit tests—excluding network-only integration scripts `test_telegram.py`, `test_live_12.py`, and `test_comprehensive_audit.py`):
 
-```bash
-python -m unittest \
-  tests/test_nse_institutional_deals.py \
-  tests/test_cloud_autonomous_scanner.py \
-  tests/test_portable_turso_db.py \
-  tests/test_paper_trading.py \
-  tests/test_system.py -v
+```powershell
+# PowerShell: run all 25 unit test modules
+$mods = Get-ChildItem tests\test_*.py | Where-Object { $_.Name -notin @('test_telegram.py','test_live_12.py','test_comprehensive_audit.py') } | ForEach-Object { 'tests.' + $_.BaseName }
+python -m unittest $mods
 ```
 
-Additional module suites under `tests/` cover TradingAgents graph propagation (`tests/test_tradingagents_suite.py`), market regime filters, sector rotation, FII/breadth, and strategy variants (`test_swing_v3_strategies.py`, `test_swing_v4_strategies.py`, `test_v5_new_strategies.py`).
+```bash
+# POSIX / Bash: run targeted core regression modules
+python -m unittest \
+  tests.test_wave_upgrades \
+  tests.test_angel_primary_upgrade \
+  tests.test_sector_momentum_agent \
+  tests.test_nse_institutional_deals \
+  tests.test_cloud_autonomous_scanner \
+  tests.test_portable_turso_db \
+  tests.test_paper_trading \
+  tests.test_system
+```
 
 ---
 
 ## Repository Layout
 
-| Path | Purpose |
+| Path | Responsibility |
 | :--- | :--- |
-| `app.py` | Flask server, security gates, Telegram listener/webhook, cron routes, market bells |
-| `nse_market_feed.py` | NSE live block deals (`>= ₹10 Cr`), previous-day snapshot deals, and volume gainers |
-| `data_sources.py` | Multi-source OHLC ingestion, validation, and candidate universe filtering |
-| `angel_data_client.py` | Read-only Angel One SmartAPI client with TOTP auto-refresh and order veto |
-| `strategies/` | 57 modular quantitative strategy plugins and `StrategyRegistry` |
-| `tradingagents_graph.py` | Multi-agent Analyst -> Debate -> Trader -> Risk -> Fund Manager state pipeline |
-| `risk_engine.py`, `risk/` | Earnings blackout, circuit band, sector cap, and statutory cost hurdle checks |
-| `signals_tracker.py` | Signal persistence, reflection logs, backup, and 3-loss circuit breaker |
-| `paper_trading_engine.py` | Forward paper-trade simulator with trailing stop management |
-| `core/` | Cluster leader coordination (`cluster_coordination.py`) and Turso/SQLite adapter |
-| `deploy_oracle_vps.sh`, `embarko.json`, `Dockerfile` | Cloud deployment configs for Embarko and Ubuntu VPS (systemd) |
-| `tests/` | Automated unit and integration test suites |
+| `app.py`, `main.py`, `dashboard.html` | Flask server (`62` routes), security gates, SSE updates, Telegram webhook, market bells |
+| `angel_data_client.py`, `scrip_master.py` | Read-only Angel One SmartAPI (`58%` module centrality), `SmartWebSocketV2`, auto-TOTP |
+| `nse_market_feed.py`, `data_sources.py` | Official NSE block deals/volume gainers/option chain, Screener fundamentals, news RSS |
+| `sector_momentum_agent.py`, `sector_gate.py` | Upstream Sector Radar agent & Mansfield RS sector gate |
+| `strategies/`, `scoring.py`, `llm.py`, `tradingagents_graph.py` | `57` strategy plugins, Bull/Bear/Judge debate, numeric grounding verifier |
+| `risk_engine.py`, `pre_trade_discipline_gate.py` | `9`-filter risk officer veto, `35%` cost hurdle, `1:2` min R:R, `3`-loss circuit breaker |
+| `paper_trading_engine.py`, `trade_lifecycle.py`, `signals_tracker.py` | Paper ledger (`50%` `T1` scale-out), exit reconciliation, WAL backups |
+| `backtest_engine.py`, `market_lab_engine.py`, `vector_grid_optimizer.py` | Finance Act 2024 walk-forward backtests, `24`-strategy lab, VectorBT grid sweeps |
+| `memory/trading_memory.py`, `core/` | FTS5 trade memory, `TursoHttpConnection` DB adapter, cluster leader lease, HMAC security |
+| `docs/visuals/`, `tests/` | Curated architecture visuals, interactive explainers, and `25` unit test modules |
 
 ---
 
 ## Disclaimer
 
-This software is built for educational and quantitative research purposes only and is not SEBI-registered investment advice. Automated market scans and paper-trading simulations do not guarantee future performance. Always verify risk parameters independently before committing real capital.
+This software is built strictly for educational and quantitative research purposes and is not SEBI-registered investment advice. Automated scans, alerts, and paper-trading simulations do not guarantee future performance. Always verify risk parameters independently before committing real capital.
