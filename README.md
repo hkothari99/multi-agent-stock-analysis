@@ -25,7 +25,7 @@
 
 <p align="center">
   <a href="https://hardik-quant-terminal.embarko.app"><img src="docs/visuals/cta-live-terminal.svg" height="44" alt="Launch Live Terminal"></a>&nbsp;&nbsp;&nbsp;
-  <a href="https://hardik-quant-terminal.embarko.app/paper_trades"><img src="docs/visuals/cta-paper-trial.svg" height="44" alt="Open 30-Day Paper Trial"></a>
+  <a href="https://hardik-quant-terminal.embarko.app/market_lab_backtest?format=html"><img src="docs/visuals/cta-market-lab.svg" height="44" alt="Open Market-Lab 24 Suite"></a>
 </p>
 
 <p align="center">
@@ -60,10 +60,13 @@ Retail Indian equity traders spend 2–3 hours every day bouncing between NSE ci
 ### 1. Live Multi-Agent Command Terminal ([`hardik-quant-terminal.embarko.app`](https://hardik-quant-terminal.embarko.app))
 ![Live Quant Terminal Dashboard](docs/visuals/preview-terminal.png)
 
-### 2. 30-Day Forward Paper Trial & Capital Utilization Engine (`/paper_trades`)
-![30-Day Forward Market Paper Trial](docs/visuals/preview-paper-trades.png)
+### 2. Multi-Agent Debate, Bayesian Recall & Tri-Profile Risk Arena
+![Multi-Agent Debate & Risk Governance Arena](docs/visuals/preview-trading-agents.png)
 
-### 3. Market-Lab 24-Strategy Quantitative Suite & Zero-Lookahead Backtester (`/market_lab_backtest`)
+### 3. VectorBT Parameter Robustness Grid & Half-Kelly Sizing (`/vector_grid`)
+![VectorBT Robustness Sweeper](docs/visuals/preview-vector-grid.png)
+
+### 4. Market-Lab 24-Strategy Quantitative Suite & Zero-Lookahead Backtester (`/market_lab_backtest`)
 ![Market-Lab Quantitative Swing Suite](docs/visuals/preview-market-lab.png)
 
 ---

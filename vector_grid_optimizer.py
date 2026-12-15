@@ -319,7 +319,8 @@ class VectorizedStrategySweeper:
                         "sortino_ratio": metrics["sortino_ratio"],
                         "sqn": metrics["sqn"],
                         "profit_factor": metrics["profit_factor"],
-                        "max_drawdown_pct": metrics["max_drawdown_pct"]
+                        "max_drawdown_pct": metrics["max_drawdown_pct"],
+                        "half_kelly_pct": metrics["half_kelly_pct"]
                     })
 
         # Sort by SQN and Expectancy to find the optimal parameter set
@@ -453,7 +454,8 @@ class VectorizedStrategySweeper:
                         "sortino_ratio": metrics["sortino_ratio"],
                         "sqn": metrics["sqn"],
                         "profit_factor": metrics["profit_factor"],
-                        "max_drawdown_pct": metrics["max_drawdown_pct"]
+                        "max_drawdown_pct": metrics["max_drawdown_pct"],
+                        "half_kelly_pct": metrics["half_kelly_pct"]
                     })
 
         grid_results.sort(key=lambda x: (x["sqn"], x["expectancy_pct"]), reverse=True)

@@ -629,7 +629,10 @@ def fetch_ohlcv_angel_first(
     period = "5d" if yf_interval in ("1m", "5m") else ("1mo" if yf_interval in ("15m", "1h") else ("2y" if days > 370 else ("1y" if days > 180 else ("6mo" if days > 90 else ("3mo" if days > 30 else "1mo")))))
     try:
         import yfinance as yf
-        t = yf.Ticker(symbol)
+        yf_sym = symbol.strip().upper()
+        if not yf_sym.startswith("^") and "." not in yf_sym and "=" not in yf_sym:
+            yf_sym = f"{yf_sym}.BO" if str(exchange).upper() == "BSE" else f"{yf_sym}.NS"
+        t = yf.Ticker(yf_sym)
         hist = t.history(period=period, interval=yf_interval)
         if hist is not None and not hist.empty:
             return hist

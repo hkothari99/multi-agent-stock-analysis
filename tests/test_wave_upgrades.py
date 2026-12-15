@@ -246,6 +246,36 @@ class TestWaveUpgrades(unittest.TestCase):
         self.assertEqual(len(other), 1)
         self.assertIsNot(s_main, other[0])
 
+    def test_09_yahoo_fallback_appends_nse_suffix_and_vector_grid_kelly(self):
+        import angel_data_client as adc
+        from vector_grid_optimizer import VectorizedStrategySweeper
+
+        seen_symbols = []
+
+        class _FakeTicker:
+            def __init__(self, sym):
+                seen_symbols.append(sym)
+            def history(self, period="1y", interval="1d"):
+                return pd.DataFrame({"Close": [1800.0]})
+
+        with patch.object(adc, "get_angel_historical_df", return_value=None), \
+             patch("yfinance.Ticker", side_effect=_FakeTicker):
+            df = adc.fetch_ohlcv_angel_first("INFY", days=365, exchange="NSE")
+        self.assertIsNotNone(df)
+        self.assertEqual(seen_symbols, ["INFY.NS"])
+
+        dates = pd.bdate_range("2025-01-01", periods=120)
+        closes = np.linspace(100, 160, 120) + np.sin(np.arange(120) * 0.4) * 3.0
+        hist = pd.DataFrame({
+            "Open": closes * 0.995,
+            "High": closes * 1.015,
+            "Low": closes * 0.985,
+            "Close": closes,
+            "Volume": np.full(120, 500_000),
+        }, index=dates)
+        sweep = VectorizedStrategySweeper(hist, ticker="TEST.NS").sweep_raschke_holy_grail()
+        self.assertIn("half_kelly_pct", sweep["best_parameters"])
+
 
 if __name__ == "__main__":
     unittest.main()

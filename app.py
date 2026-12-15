@@ -2453,7 +2453,7 @@ VECTOR_GRID_HTML = """<!DOCTYPE html>
       <div class="kpi-card">
         <div class="kpi-label">Optimal Sizing</div>
         <div class="kpi-value primary">
-          {% if sweep.best_parameters.half_kelly_pct is not none %}{{ sweep.best_parameters.half_kelly_pct }}%{% else %}2.5%{% endif %}
+          {% if sweep.best_parameters.half_kelly_pct is defined and sweep.best_parameters.half_kelly_pct is not none %}{{ sweep.best_parameters.half_kelly_pct }}%{% else %}2.5%{% endif %}
         </div>
         <div class="kpi-sub">Half-Kelly Conservative</div>
       </div>
