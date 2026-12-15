@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 300" width="1200" height="300" role="img" aria-label="NSE Quant Terminal Multi-Agent Stock Assistant">
+  <defs>
+    <linearGradient id="bgDark" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#070b14"/>
+      <stop offset="55%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#08161f"/>
+    </linearGradient>
+    <radialGradient id="glowCyan" cx="0.22" cy="0.25" r="0.55">
+      <stop offset="0%" stop-color="#06b6d4" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#06b6d4" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowEmerald" cx="0.82" cy="0.78" r="0.5">
+      <stop offset="0%" stop-color="#10b981" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#10b981" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="accentGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="50%" stop-color="#10b981"/>
+      <stop offset="100%" stop-color="#22d3ee"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1200" height="300" rx="20" fill="url(#bgDark)"/>
+  <rect width="1200" height="300" rx="20" fill="url(#glowCyan)"/>
+  <rect width="1200" height="300" rx="20" fill="url(#glowEmerald)"/>
+  <rect x="1" y="1" width="1198" height="298" rx="19" fill="none" stroke="#1e293b" stroke-width="2"/>
+
+  <!-- Subtle Technical Grid -->
+  <g stroke="#1e293b" stroke-width="1" stroke-opacity="0.45">
+    <line x1="0" y1="75" x2="1200" y2="75"/>
+    <line x1="0" y1="150" x2="1200" y2="150"/>
+    <line x1="0" y1="225" x2="1200" y2="225"/>
+    <line x1="240" y1="0" x2="240" y2="300"/>
+    <line x1="480" y1="0" x2="480" y2="300"/>
+    <line x1="720" y1="0" x2="720" y2="300"/>
+    <line x1="960" y1="0" x2="960" y2="300"/>
+  </g>
+
+  <!-- Stylized Candlestick + Trendline Motif on Right -->
+  <g transform="translate(875, 58)">
+    <rect x="0" y="0" width="275" height="184" rx="14" fill="#0b1220" stroke="#1e293b" stroke-width="1.5"/>
+    <text x="18" y="26" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700">ANGEL ONE SMARTAPI · LIVE</text>
+    <circle cx="252" cy="22" r="4.5" fill="#10b981"/>
+    <!-- Candlesticks -->
+    <line x1="36" y1="120" x2="36" y2="158" stroke="#ef4444" stroke-width="2"/>
+    <rect x="29" y="128" width="14" height="20" rx="2" fill="#ef4444"/>
+    <line x1="68" y1="104" x2="68" y2="148" stroke="#10b981" stroke-width="2"/>
+    <rect x="61" y="112" width="14" height="24" rx="2" fill="#10b981"/>
+    <line x1="100" y1="92" x2="100" y2="136" stroke="#10b981" stroke-width="2"/>
+    <rect x="93" y="98" width="14" height="26" rx="2" fill="#10b981"/>
+    <line x1="132" y1="98" x2="132" y2="128" stroke="#ef4444" stroke-width="2"/>
+    <rect x="125" y="104" width="14" height="14" rx="2" fill="#ef4444"/>
+    <line x1="164" y1="74" x2="164" y2="118" stroke="#10b981" stroke-width="2"/>
+    <rect x="157" y="82" width="14" height="26" rx="2" fill="#10b981"/>
+    <line x1="196" y1="60" x2="196" y2="106" stroke="#10b981" stroke-width="2"/>
+    <rect x="189" y="68" width="14" height="28" rx="2" fill="#10b981"/>
+    <line x1="228" y1="48" x2="228" y2="92" stroke="#38bdf8" stroke-width="2"/>
+    <rect x="221" y="54" width="14" height="28" rx="2" fill="#38bdf8"/>
+    <!-- Moving Average Line -->
+    <path d="M 28 148 Q 95 126 142 108 T 242 64" fill="none" stroke="url(#accentGrad)" stroke-width="2.5" stroke-linecap="round"/>
+    <text x="18" y="170" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">R:R >= 2.0 · 35% Hurdle · 50% T1</text>
+  </g>
+
+  <!-- Main Brand Typography -->
+  <rect x="52" y="48" width="246" height="28" rx="14" fill="#0f293a" stroke="#0284c7" stroke-width="1"/>
+  <text x="68" y="66" fill="#38bdf8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700" letter-spacing="0.8">9-AGENT NSE QUANT TERMINAL</text>
+
+  <text x="52" y="128" fill="#f8fafc" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="44" font-weight="800" letter-spacing="-0.8">Multi-Agent Stock Analysis</text>
+  <text x="52" y="168" fill="#94a3b8" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="20" font-weight="500">Scan NSE equities. Debate with 9 agents. Enforce hard risk vetoes.</text>
+
+  <!-- Feature Pills -->
+  <g transform="translate(52, 206)" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="13" font-weight="700">
+    <rect x="0" y="0" width="175" height="36" rx="8" fill="#0f172a" stroke="#1e293b"/>
+    <text x="16" y="23" fill="#38bdf8">Angel One + WebSocket</text>
+
+    <rect x="189" y="0" width="150" height="36" rx="8" fill="#0f172a" stroke="#1e293b"/>
+    <text x="206" y="23" fill="#34d399">57 Quant Strategies</text>
+
+    <rect x="353" y="0" width="178" height="36" rx="8" fill="#0f172a" stroke="#1e293b"/>
+    <text x="370" y="23" fill="#fbbf24">Zero-Trust Read-Only</text>
+
+    <rect x="545" y="0" width="145" height="36" rx="8" fill="#0f172a" stroke="#1e293b"/>
+    <text x="562" y="23" fill="#c084fc">238 Passing Tests</text>
+  </g>
+</svg>

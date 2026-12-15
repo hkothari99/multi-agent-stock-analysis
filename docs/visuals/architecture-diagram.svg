@@ -1,0 +1,151 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 760" width="1280" height="760" role="img" aria-label="Multi-Agent NSE Quant Terminal Architecture Diagram">
+  <defs>
+    <linearGradient id="canvasBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#070b14"/>
+      <stop offset="100%" stop-color="#0d1424"/>
+    </linearGradient>
+    <marker id="arrowCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/>
+    </marker>
+    <marker id="arrowEmerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#10b981"/>
+    </marker>
+    <marker id="arrowAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#f59e0b"/>
+    </marker>
+    <marker id="arrowSlate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8"/>
+    </marker>
+  </defs>
+
+  <rect width="1280" height="760" rx="18" fill="url(#canvasBg)"/>
+  <rect x="1" y="1" width="1278" height="758" rx="17" fill="none" stroke="#1e293b" stroke-width="2"/>
+
+  <!-- Header -->
+  <text x="40" y="44" fill="#f8fafc" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="22" font-weight="800">System Architecture &amp; Trust Boundaries</text>
+  <text x="40" y="68" fill="#94a3b8" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="13">Zero-Trust Read-Only Data Spine  ->  9-Agent &amp; 57-Strategy Pipeline  ->  Paper Execution &amp; Dual-DB Cluster Sync</text>
+
+  <!-- ZONE 1: CLIENTS & EDGE AUTH -->
+  <rect x="40" y="92" width="1200" height="106" rx="12" fill="#0b1220" stroke="#334155" stroke-dasharray="6 4"/>
+  <text x="58" y="114" fill="#38bdf8" font-family="ui-monospace, Menlo, monospace" font-size="11" font-weight="700">1. INTERFACES &amp; EDGE SECURITY GATE</text>
+
+  <!-- Node: Web Dashboard -->
+  <rect x="64" y="128" width="270" height="56" rx="10" fill="#111b2e" stroke="#0284c7" stroke-width="1.5"/>
+  <text x="82" y="152" fill="#f8fafc" font-family="system-ui, sans-serif" font-size="14" font-weight="700">Web Terminal (dashboard.html)</text>
+  <text x="82" y="172" fill="#94a3b8" font-family="ui-monospace, Menlo, monospace" font-size="11.5">SSE stream + 62 Flask routes</text>
+
+  <!-- Node: Telegram -->
+  <rect x="370" y="128" width="270" height="56" rx="10" fill="#111b2e" stroke="#64748b" stroke-width="1.5"/>
+  <text x="388" y="152" fill="#f8fafc" font-family="system-ui, sans-serif" font-size="14" font-weight="700">Telegram Bot &amp; Bells</text>
+  <text x="388" y="172" fill="#94a3b8" font-family="ui-monospace, Menlo, monospace" font-size="11.5">/scan /deals /gainers /paper /undo</text>
+
+  <!-- Node: Auth Gate -->
+  <rect x="690" y="128" width="250" height="56" rx="10" fill="#1f121b" stroke="#f43f5e" stroke-width="1.5"/>
+  <text x="708" y="152" fill="#fda4af" font-family="system-ui, sans-serif" font-size="14" font-weight="700">Security &amp; Rate Gate</text>
+  <text x="708" y="172" fill="#cbd5e1" font-family="ui-monospace, Menlo, monospace" font-size="11.5">core/security.py · HMAC cookies</text>
+
+  <!-- Node: Cluster Lease -->
+  <rect x="976" y="128" width="240" height="56" rx="10" fill="#1e1710" stroke="#f59e0b" stroke-width="1.5"/>
+  <text x="994" y="152" fill="#fcd34d" font-family="system-ui, sans-serif" font-size="14" font-weight="700">Cluster Leader Lease</text>
+  <text x="994" y="172" fill="#cbd5e1" font-family="ui-monospace, Menlo, monospace" font-size="11.5">PRIMARY_ANGEL vs CLOUD_STANDBY</text>
+
+  <!-- ZONE 2: PRIMARY DATA SPINE -->
+  <rect x="40" y="220" width="1200" height="118" rx="12" fill="#0b1220" stroke="#1e293b"/>
+  <text x="58" y="242" fill="#10b981" font-family="ui-monospace, Menlo, monospace" font-size="11" font-weight="700">2. LIVE MARKET DATA SPINE (100% ANGEL ONE PRIMARY · YFINANCE LAST RESORT)</text>
+
+  <!-- Node: Flask Core -->
+  <rect x="64" y="258" width="270" height="64" rx="10" fill="#0f1c2e" stroke="#38bdf8" stroke-width="1.5"/>
+  <text x="82" y="284" fill="#f8fafc" font-family="system-ui, sans-serif" font-size="14" font-weight="700">Flask Core &amp; IST Scheduler</text>
+  <text x="82" y="305" fill="#94a3b8" font-family="ui-monospace, Menlo, monospace" font-size="11.5">app.py · scheduler.py · Gunicorn</text>
+
+  <!-- Node: Angel One -->
+  <rect x="366" y="258" width="290" height="64" rx="10" fill="#0d231d" stroke="#10b981" stroke-width="1.8"/>
+  <text x="384" y="284" fill="#6ee7b7" font-family="system-ui, sans-serif" font-size="14" font-weight="700">Angel One SmartAPI + WS</text>
+  <text x="384" y="305" fill="#cbd5e1" font-family="ui-monospace, Menlo, monospace" font-size="11.5">42/72 modules · Physical Order Veto</text>
+
+  <!-- Node: NSE & Screener -->
+  <rect x="688" y="258" width="260" height="64" rx="10" fill="#101c2d" stroke="#38bdf8" stroke-width="1.5"/>
+  <text x="706" y="284" fill="#f8fafc" font-family="system-ui, sans-serif" font-size="14" font-weight="700">NSE Official &amp; Screener.in</text>
+  <text x="706" y="305" fill="#94a3b8" font-family="ui-monospace, Menlo, monospace" font-size="11.5">Block Deals >=10Cr · Option Chain</text>
+
+  <!-- Node: Sector Radar -->
+  <rect x="980" y="258" width="236" height="64" rx="10" fill="#17142b" stroke="#a855f7" stroke-width="1.5"/>
+  <text x="998" y="284" fill="#e9d5ff" font-family="system-ui, sans-serif" font-size="14" font-weight="700">Sector Momentum Agent</text>
+  <text x="998" y="305" fill="#cbd5e1" font-family="ui-monospace, Menlo, monospace" font-size="11.5">allIndices + Mansfield RS Gate</text>
+
+  <!-- ZONE 3: 9-AGENT & RISK ENGINE -->
+  <rect x="40" y="362" width="1200" height="122" rx="12" fill="#0b1220" stroke="#1e293b"/>
+  <text x="58" y="384" fill="#c084fc" font-family="ui-monospace, Menlo, monospace" font-size="11" font-weight="700">3. 9-ROLE AGENT PIPELINE, GROUNDING VERIFIER &amp; RISK OFFICER VETO</text>
+
+  <!-- Node: 57 Strategies -->
+  <rect x="64" y="402" width="265" height="64" rx="10" fill="#13192b" stroke="#6366f1" stroke-width="1.5"/>
+  <text x="82" y="428" fill="#f8fafc" font-family="system-ui, sans-serif" font-size="14" font-weight="700">57 Quant Strategy Plugins</text>
+  <text x="82" y="449" fill="#94a3b8" font-family="ui-monospace, Menlo, monospace" font-size="11.5">VCP, Triple RSI, ORB, Market-Lab 24</text>
+
+  <!-- Node: Bull/Bear Debate -->
+  <rect x="362" y="402" width="265" height="64" rx="10" fill="#13192b" stroke="#818cf8" stroke-width="1.5"/>
+  <text x="380" y="428" fill="#f8fafc" font-family="system-ui, sans-serif" font-size="14" font-weight="700">4 Analysts + Bull vs Bear</text>
+  <text x="380" y="449" fill="#94a3b8" font-family="ui-monospace, Menlo, monospace" font-size="11.5">Multi-round adversarial debate</text>
+
+  <!-- Node: Judge & Grounding -->
+  <rect x="660" y="402" width="265" height="64" rx="10" fill="#13192b" stroke="#38bdf8" stroke-width="1.5"/>
+  <text x="678" y="428" fill="#f8fafc" font-family="system-ui, sans-serif" font-size="14" font-weight="700">Chief Judge + Grounding</text>
+  <text x="678" y="449" fill="#94a3b8" font-family="ui-monospace, Menlo, monospace" font-size="11.5">verify_grounding + Bayesian recall</text>
+
+  <!-- Node: Risk Officer -->
+  <rect x="958" y="402" width="258" height="64" rx="10" fill="#23121a" stroke="#f43f5e" stroke-width="1.8"/>
+  <text x="976" y="428" fill="#fda4af" font-family="system-ui, sans-serif" font-size="14" font-weight="700">Risk Officer (9-Filter Veto)</text>
+  <text x="976" y="449" fill="#cbd5e1" font-family="ui-monospace, Menlo, monospace" font-size="11.5">35% Cost Hurdle · 3-Loss Breaker</text>
+
+  <!-- ZONE 4: EXECUTION, BACKTEST & PERSISTENCE -->
+  <rect x="40" y="510" width="1200" height="126" rx="12" fill="#0b1220" stroke="#1e293b"/>
+  <text x="58" y="532" fill="#fbbf24" font-family="ui-monospace, Menlo, monospace" font-size="11" font-weight="700">4. EXECUTION SIMULATOR, WALK-FORWARD LAB &amp; DUAL-BACKEND PERSISTENCE</text>
+
+  <!-- Node: Paper Engine -->
+  <rect x="64" y="550" width="275" height="68" rx="10" fill="#0d231d" stroke="#10b981" stroke-width="1.5"/>
+  <text x="82" y="576" fill="#6ee7b7" font-family="system-ui, sans-serif" font-size="14" font-weight="700">30-Day Paper &amp; Lifecycle</text>
+  <text x="82" y="597" fill="#cbd5e1" font-family="ui-monospace, Menlo, monospace" font-size="11.5">50% T1 scale-out · Free cash pool</text>
+
+  <!-- Node: Backtest & VectorBT -->
+  <rect x="372" y="550" width="275" height="68" rx="10" fill="#111b2e" stroke="#38bdf8" stroke-width="1.5"/>
+  <text x="390" y="576" fill="#f8fafc" font-family="system-ui, sans-serif" font-size="14" font-weight="700">Backtest &amp; VectorBT Grid</text>
+  <text x="390" y="597" fill="#94a3b8" font-family="ui-monospace, Menlo, monospace" font-size="11.5">Finance Act 2024 taxes &amp; DP fees</text>
+
+  <!-- Node: Turso / SQLite -->
+  <rect x="680" y="550" width="265" height="68" rx="10" fill="#17162b" stroke="#8b5cf6" stroke-width="1.5"/>
+  <text x="698" y="576" fill="#ddd6fe" font-family="system-ui, sans-serif" font-size="14" font-weight="700">Turso Cloud / SQLite WAL</text>
+  <text x="698" y="597" fill="#cbd5e1" font-family="ui-monospace, Menlo, monospace" font-size="11.5">core/db_adapter.py · signals.db</text>
+
+  <!-- Node: FTS5 Memory -->
+  <rect x="978" y="550" width="238" height="68" rx="10" fill="#17162b" stroke="#a855f7" stroke-width="1.5"/>
+  <text x="996" y="576" fill="#e9d5ff" font-family="system-ui, sans-serif" font-size="14" font-weight="700">Bayesian FTS5 Memory</text>
+  <text x="996" y="597" fill="#cbd5e1" font-family="ui-monospace, Menlo, monospace" font-size="11.5">trading_memory.db fingerprints</text>
+
+  <!-- ARROWS (Clean Non-Crossing Channels) -->
+  <!-- Zone 1 -> Security Gate -> Flask Core & Cluster Lease -->
+  <line x1="199" y1="184" x2="199" y2="255" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrowCyan)"/>
+  <path d="M 505 184 L 505 208 L 815 208 L 815 187" fill="none" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#arrowSlate)"/>
+  <path d="M 1096 184 L 1096 208 L 944 208 L 944 187" fill="none" stroke="#f59e0b" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arrowAmber)"/>
+  <line x1="334" y1="290" x2="363" y2="290" stroke="#10b981" stroke-width="2" marker-end="url(#arrowEmerald)"/>
+  <line x1="656" y1="290" x2="685" y2="290" stroke="#38bdf8" stroke-width="1.8" marker-end="url(#arrowCyan)"/>
+  <line x1="948" y1="290" x2="977" y2="290" stroke="#38bdf8" stroke-width="1.8" marker-end="url(#arrowCyan)"/>
+
+  <!-- Zone 2 -> Zone 3 clean horizontal & vertical flow -->
+  <path d="M 1098 322 L 1098 348 L 196 348 L 196 399" fill="none" stroke="#10b981" stroke-width="2" marker-end="url(#arrowEmerald)"/>
+  <line x1="329" y1="434" x2="359" y2="434" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrowCyan)"/>
+  <line x1="627" y1="434" x2="657" y2="434" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrowCyan)"/>
+  <line x1="925" y1="434" x2="955" y2="434" stroke="#f59e0b" stroke-width="2" marker-end="url(#arrowAmber)"/>
+
+  <!-- Zone 3 -> Zone 4 -->
+  <path d="M 1087 466 L 1087 494 L 201 494 L 201 547" fill="none" stroke="#10b981" stroke-width="2" marker-end="url(#arrowEmerald)"/>
+  <line x1="339" y1="584" x2="369" y2="584" stroke="#38bdf8" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arrowCyan)"/>
+  <line x1="647" y1="584" x2="677" y2="584" stroke="#38bdf8" stroke-width="1.8" marker-end="url(#arrowCyan)"/>
+  <line x1="945" y1="584" x2="975" y2="584" stroke="#f59e0b" stroke-width="1.8" marker-end="url(#arrowAmber)"/>
+
+  <!-- Footer Strip -->
+  <rect x="40" y="660" width="1200" height="68" rx="10" fill="#0f172a" stroke="#1e293b"/>
+  <text x="64" y="690" fill="#f8fafc" font-family="system-ui, sans-serif" font-size="13" font-weight="700">Verified Production Stack</text>
+  <text x="64" y="712" fill="#94a3b8" font-family="ui-monospace, Menlo, monospace" font-size="12">202 Python modules · 57 quantitative strategies · 62 Flask routes · 238 automated unit tests · Embarko 24/7 Cron</text>
+  <rect x="1032" y="676" width="188" height="36" rx="8" fill="#064e3b" stroke="#10b981"/>
+  <text x="1050" y="699" fill="#6ee7b7" font-family="ui-monospace, Menlo, monospace" font-size="12" font-weight="700">ZERO ORDER RISK</text>
+</svg>
