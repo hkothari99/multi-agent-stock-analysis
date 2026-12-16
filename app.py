@@ -1730,8 +1730,18 @@ def enforce_global_security_gate():
         "/api/market/block_deals",
         "/api/market/volume_gainers"
     }
+    READONLY_PUBLIC_VIBE_PATHS = {
+        "/risk_xray",
+        "/api/risk_xray",
+        "/api/quant_validation",
+        "/api/quant_factors",
+        "/api/nifty100_roster",
+        "/theses",
+        "/api/theses",
+    }
     if (
         path in PUBLIC_PATHS
+        or (request.method == "GET" and path in READONLY_PUBLIC_VIBE_PATHS)
         or path.startswith("/static/")
         or path.startswith("/api/smc/")
         or path.startswith("/api/macro_profile/")
@@ -2622,6 +2632,20 @@ def vector_optimize_route():
                 period=period
             )
         return jsonify({"error": str(e)}), 500
+
+
+# Register HKUDS/Vibe-Trading Indian Quant routes (/risk_xray, /theses, /api/quant_validation, /api/quant_factors)
+try:
+    from vibe_quant_views import register_vibe_quant_routes
+    register_vibe_quant_routes(
+        app,
+        check_auth=check_auth,
+        login_gate_html=LOGIN_GATE_HTML,
+        brand=BRAND,
+        access_key=DASHBOARD_ACCESS_KEY,
+    )
+except Exception as _vq_err:
+    logger.warning(f"Could not register vibe_quant_views routes: {_vq_err}")
 
 
 STRESS_TEST_40YR_HTML = """<!DOCTYPE html>
@@ -4985,6 +5009,70 @@ def process_telegram_incoming_message(text: str, sender_chat_id: str = "default"
     if any(phrase in t for phrase in ["reset circuit", "/reset_circuit", "resume scan", "restart scanner", "clear circuit"]):
         msg = reset_circuit_breaker()
         return f"✅ <b>CIRCUIT BREAKER RESET:</b>\n{msg}\nScanner is active for market hours."
+
+    # Action 0B-0: Portfolio Risk X-Ray, Quant Validation & Thesis Leaderboard
+    if t in ("/xray", "xray", "risk xray", "/risk_xray") or t.startswith("/xray "):
+        from portfolio_risk_xray import analyze_live_portfolio_or_basket
+        raw_arg = t.replace("/risk_xray", "").replace("/xray", "").replace("risk xray", "").replace("xray", "").strip()
+        syms = [s.strip().upper() for s in raw_arg.replace(",", " ").split() if s.strip()] if raw_arg else None
+        xray = analyze_live_portfolio_or_basket(syms)
+        if xray.get("status") != "ok":
+            return f"⚠️ Risk X-Ray unavailable: {xray.get('error', 'insufficient data')}"
+        vol = xray.get("volatility", {})
+        tail = xray.get("tail_risk", {})
+        dd = xray.get("drawdown", {})
+        conc = xray.get("concentration", {})
+        corr = xray.get("correlation", {})
+        opt_rp = (xray.get("optimizers", {}).get("profiles", {}) or {}).get("risk_parity", {})
+        top_weights = ", ".join([f"{k}: {v*100:.1f}%" for k, v in list((opt_rp.get("weights") or {}).items())[:5]])
+        return (
+            f"🩺 <b>PORTFOLIO RISK X-RAY ({xray.get('source_mode', 'NSE').upper()})</b>\n\n"
+            f"• Annualized Vol: <b>{(vol.get('annualized_vol') or 0)*100:.2f}%</b>\n"
+            f"• Historical 95% VaR / CVaR: <b>{(tail.get('var_95') or 0)*100:.2f}%</b> / <b>{(tail.get('expected_shortfall_95') or 0)*100:.2f}%</b>\n"
+            f"• Max Drawdown: <b>{(dd.get('max_drawdown') or 0)*100:.2f}%</b> · Beta vs NIFTY: <b>{corr.get('beta_to_nifty') or '—'}</b>\n"
+            f"• Effective Bets (N_eff): <b>{conc.get('effective_n') or '—'}</b>\n"
+            f"• Optimal Risk Parity Allocation: <code>{top_weights}</code>\n\n"
+            f"🔗 <a href='{base_url}/risk_xray{auth_suffix}'>Open Full Risk X-Ray & Optimizer ↗</a>"
+        )
+
+    if any(phrase in t for phrase in ["/validate", "monte carlo", "quant validation", "bootstrap sharpe"]):
+        from quant_validation import validate_paper_portfolio_edge
+        qv = validate_paper_portfolio_edge()
+        if qv.get("status") != "ok":
+            return f"📊 <b>QUANT VALIDATION:</b>\n{qv.get('message', 'Need closed paper trades first.')}"
+        mc = qv.get("monte_carlo", {})
+        bs = qv.get("bootstrap_sharpe", {})
+        cs = qv.get("cost_sensitivity", {})
+        return (
+            f"🧪 <b>STATISTICAL EDGE VALIDATION ({qv.get('closed_trades_count', 0)} Trades)</b>\n\n"
+            f"• Net PnL: <b>₹{qv.get('total_net_pnl_inr', 0):+,.2f}</b>\n"
+            f"• Monte Carlo Sharpe p-val: <b>{mc.get('p_value_sharpe', '—')}</b>\n"
+            f"• Bootstrap 95% Sharpe CI: <b>[{bs.get('ci_lower', '—')}, {bs.get('ci_upper', '—')}]</b> (P>0: {(bs.get('prob_positive') or 0)*100:.1f}%)\n"
+            f"• Statutory Cost Break-Even: <b>{cs.get('breakeven_estimate', '—')}</b>\n\n"
+            f"🔗 <a href='{base_url}/risk_xray{auth_suffix}'>Open Validation Lab ↗</a>"
+        )
+
+    if any(phrase in t for phrase in ["/theses", "/thesis", "theses", "thesis ledger"]):
+        from thesis_tracker import evaluate_all_theses, list_theses
+        try:
+            evaluate_all_theses()
+        except Exception:
+            pass
+        data = list_theses(limit=6)
+        s = data.get("summary", {})
+        rows = data.get("theses", [])
+        lines = [
+            "📌 <b>INVESTMENT THESIS LEDGER vs NIFTY 50</b>\n",
+            f"• Total: <b>{s.get('total_theses', 0)}</b> · NIFTY Beat Rate: <b>{s.get('beat_rate_pct', 0)}%</b> · Avg Alpha: <b>{s.get('avg_excess_alpha_pct', 0):+.2f}%</b>\n",
+        ]
+        for item in rows[:5]:
+            lines.append(
+                f"• <b>{item['symbol']}</b> [{item['decision']} · {item['status']}]: "
+                f"{item['stock_return_pct']:+.2f}% vs NIFTY {item['nifty_return_pct']:+.2f}% "
+                f"(Alpha <b>{item['excess_alpha_pct']:+.2f}%</b>)"
+            )
+        lines.append(f"\n🔗 <a href='{base_url}/theses{auth_suffix}'>Open Full Thesis Ledger ↗</a>")
+        return "\n".join(lines)
 
     # Action 0B-1: 30-Day Forward Paper Trading Trial & Audit Reports
     if any(phrase in t for phrase in ["paper", "/paper", "paper trade", "paper trades", "paper report", "daily paper", "paper status", "paper trial", "trial report", "/trial_report", "audit report", "win rate", "trial"]):

@@ -162,9 +162,9 @@ Open `http://127.0.0.1:5000` (Dashboard), `/paper_trades` (30-Day Trial), `/mark
 
 | Interface | Key Endpoints / Commands | Purpose |
 | :--- | :--- | :--- |
-| **Telegram Bot** | `/scan`, `/deals`, `/gainers`, `report <SYM>` | Live Angel One + 57-strategy screen, `>= ₹10 Cr` NSE deals, `>= 2x` volume spurts, single-stock memo |
+| **Telegram Bot** | `/scan`, `/deals`, `/gainers`, `report <SYM>`, `/xray`, `/validate`, `/theses` | Live 57-strategy screen, NSE deals/spurts, Risk X-Ray & Risk Parity, Monte Carlo edge, Thesis Alpha |
 | **Telegram Portfolio** | `/paper`, `my trades`, `weekly`, `undo`, `reset circuit` | Live 30-day paper ledger, personal win rate, undo last entry, reset 3-loss kill switch |
-| **Web & APIs** | `/`, `/paper_trades`, `/vector_grid`, `/market_lab_backtest`, `/api/alpha_radar`, `/api/sector_agent`, `/api/data_health` | Interactive Lightweight Charts terminal, VectorBT parameter sweeps, live NSE PCR/Max Pain, feed health |
+| **Web & APIs** | `/`, `/paper_trades`, `/vector_grid`, `/risk_xray`, `/theses`, `/market_lab_backtest` | Live terminal, VectorBT sweeps, Portfolio Risk X-Ray + 5-strategy optimizer, Thesis vs NIFTY 50, Market-Lab 24 |
 
 ---
 
@@ -204,6 +204,8 @@ python -m unittest \
 | `risk_engine.py`, `pre_trade_discipline_gate.py` | `9`-filter risk officer veto, `35%` cost hurdle, `1:2` R:R, `3`-loss circuit breaker |
 | `paper_trading_engine.py`, `trade_lifecycle.py`, `signals_tracker.py` | Paper ledger (`50%` `T1` scale-out), exit reconciliation, SQLite WAL online backups |
 | `backtest_engine.py`, `market_lab_engine.py`, `vector_grid_optimizer.py` | Finance Act 2024 walk-forward backtests, `24`-strategy lab, VectorBT grid sweeps |
+| `portfolio_risk_xray.py`, `quant_validation.py` | Euler Risk X-Ray, 5-strategy optimizer (Risk Parity/Max Div), Monte Carlo, Bootstrap CI, Cost stress, AST timing check |
+| `india_quant_factors.py`, `thesis_tracker.py`, `vibe_quant_views.py` | 6 academic NSE quant factors, T+1/circuit delivery rules, NIFTY 100 sync, Investment Thesis vs NIFTY 50 ledger |
 | `memory/trading_memory.py`, `core/` | FTS5 Bayesian memory, `TursoHttpConnection`, cluster leader lease, HMAC security |
 | `docs/visuals/`, `tests/` | Razor-sharp SVG banners/architecture, 2x Retina previews, standalone HTML viewers, `25` test modules |
 

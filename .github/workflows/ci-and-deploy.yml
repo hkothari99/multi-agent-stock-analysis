@@ -39,7 +39,8 @@ jobs:
             tests/test_trading_memory.py \
             tests/test_pre_trade_discipline_gate.py \
             tests/test_trade_lifecycle.py \
-            tests/test_wave_upgrades.py -v
+            tests/test_wave_upgrades.py \
+            tests/test_vibe_trading_integration.py -v
 
   deploy_embarko:
     needs: test

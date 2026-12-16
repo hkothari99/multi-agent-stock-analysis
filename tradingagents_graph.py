@@ -475,6 +475,28 @@ class TradingAgentsGraph:
         state = self.node_fund_manager(state)
         state["audit_trail"].append("Fund Manager issued final binding verdict and statutory tax allocation.")
 
+        try:
+            verdict = state.get("fund_manager_verdict", {}) or {}
+            proposal = state.get("trader_proposal", {}) or {}
+            if verdict.get("decision") in ("BUY", "WATCH") and proposal.get("entry_price"):
+                from thesis_tracker import record_investment_thesis
+                sec_name = (state.get("sector_signal") or {}).get("sector_name") or (state.get("sector_tailwind") or {}).get("sector", "NSE")
+                thesis_res = record_investment_thesis(
+                    symbol=clean_sym,
+                    decision=verdict["decision"],
+                    confidence=int(verdict.get("confidence", 7)),
+                    source_agent="TradingAgentsGraph",
+                    sector_name=str(sec_name),
+                    thesis_summary=verdict.get("rationale") or f"TradingAgents {verdict['decision']} setup",
+                    invalidation_trigger=f"Close below SL ₹{float(proposal.get('stop_loss', 0.0)):,.2f} or Bear Risk Guardrail breach",
+                    entry_price=float(proposal["entry_price"]),
+                    stop_loss=float(proposal.get("stop_loss", 0.0)) or None,
+                    target_1=float(proposal.get("target_1", 0.0)) or None,
+                )
+                state["recorded_thesis"] = thesis_res
+        except Exception as _th_err:
+            logger.debug(f"Investment thesis logging skipped for {clean_sym}: {_th_err}")
+
         return state
 
     def execute_paper_trade(self, state: Dict[str, Any]) -> int:

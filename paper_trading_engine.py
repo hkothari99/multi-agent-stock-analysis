@@ -652,6 +652,11 @@ def init_paper_trading_db():
             """, (item["exit_p"], item["exit_r"], item["net"], item["notes"], existing[0]))
 
     conn.commit()
+    try:
+        from thesis_tracker import _ensure_theses_table
+        _ensure_theses_table(conn)
+    except Exception:
+        pass
     conn.close()
     if cache_key:
         _initialized_db_targets.add(cache_key)
