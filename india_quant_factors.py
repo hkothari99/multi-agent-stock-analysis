@@ -412,7 +412,8 @@ def _rank_ic_series(factor_df: pd.DataFrame, fwd_ret_df: pd.DataFrame, min_cs: i
             continue
         if pair["f"].nunique() < 2 or pair["r"].nunique() < 2:
             continue
-        ic = float(pair["f"].corr(pair["r"], method="spearman"))
+        # Pure Pandas rank correlation == exact Spearman IC with zero scipy dependency
+        ic = float(pair["f"].rank().corr(pair["r"].rank()))
         if math.isfinite(ic):
             ics[dt] = ic
     return pd.Series(ics)
