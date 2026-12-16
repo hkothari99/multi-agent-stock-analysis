@@ -25,6 +25,8 @@ _NIFTY100_URLS = (
     "https://archives.nseindia.com/content/indices/ind_nifty100list.csv",
     "https://www.niftyindices.com/IndexConstituent/ind_nifty100list.csv",
 )
+_ROSTER_CACHE: Dict[str, Any] = {"ts": 0.0, "data": None}
+_BENCH_CACHE: Dict[tuple, Tuple[float, Dict[str, Any]]] = {}
 
 FACTOR_CATALOG: List[Dict[str, str]] = [
     {
@@ -329,12 +331,16 @@ def scan_live_nse_quant_factors(symbols: Optional[List[str]] = None, days: int =
 # Official NIFTY 100 Roster Sync (adapted from Vibe-Trading nifty100.py)
 # ---------------------------------------------------------------------------
 
-def sync_nifty100_roster(timeout: int = 12) -> Dict[str, Any]:
+def sync_nifty100_roster(timeout: int = 4) -> Dict[str, Any]:
     """
-    Fetch current official NIFTY 100 constituents & Industry tags from NSE Indices CSVs,
-    recording SHA-256 checksum & retrieval metadata. Falls back gracefully to local
-    `sector_rotation.SECTOR_MAP` when NSE blocks cloud requests.
+    Fetch current official NIFTY 100 constituents & Industry tags from NSE Indices CSVs
+    (cached 6h in memory), falling back cleanly to `sector_rotation.SECTOR_MAP` when NSE blocks cloud IPs.
     """
+    import time as _time
+    now_ts = _time.time()
+    if _ROSTER_CACHE["data"] is not None and (now_ts - _ROSTER_CACHE["ts"]) < 21600:
+        return _ROSTER_CACHE["data"]
+
     failures: List[Dict[str, str]] = []
     for url in _NIFTY100_URLS:
         try:
@@ -358,7 +364,7 @@ def sync_nifty100_roster(timeout: int = 12) -> Dict[str, Any]:
                     if "Industry" in table.columns and str(row["Industry"]).strip():
                         industries[sym] = str(row["Industry"]).strip()
             if len(symbols) >= 90:
-                return {
+                res = {
                     "status": "ok",
                     "source": url,
                     "fallback_used": False,
@@ -368,6 +374,9 @@ def sync_nifty100_roster(timeout: int = 12) -> Dict[str, Any]:
                     "symbols": symbols,
                     "industries": industries,
                 }
+                _ROSTER_CACHE["ts"] = now_ts
+                _ROSTER_CACHE["data"] = res
+                return res
         except Exception as exc:
             failures.append({"url": url, "error": str(exc)[:120]})
 
@@ -382,7 +391,7 @@ def sync_nifty100_roster(timeout: int = 12) -> Dict[str, Any]:
                 if clean not in fallback_ind:
                     fallback_syms.append(clean)
                     fallback_ind[clean] = sec
-        return {
+        res = {
             "status": "fallback",
             "source": "local_sector_map",
             "fallback_used": True,
@@ -392,6 +401,9 @@ def sync_nifty100_roster(timeout: int = 12) -> Dict[str, Any]:
             "industries": fallback_ind,
             "failures": failures,
         }
+        _ROSTER_CACHE["ts"] = now_ts
+        _ROSTER_CACHE["data"] = res
+        return res
     except Exception as exc:
         return {"status": "error", "error": str(exc), "failures": failures, "symbols": [], "industries": {}}
 
@@ -494,7 +506,13 @@ def bench_indian_alpha_zoo(
     returns across NIFTY 100 constituents, ranking by Information Ratio (ICIR) with zero lookahead.
     """
     universe_meta: Dict[str, Any] = {"universe": "NIFTY 100 (NSE)", "period": f"{start_date}..{end_date}"}
-    if closes is None:
+    import time as _time
+    uses_live = closes is None
+    cache_key = (start_date, end_date, int(forward_horizon), int(top_n), int(max_symbols))
+    if uses_live:
+        cached = _BENCH_CACHE.get(cache_key)
+        if cached and (_time.time() - cached[0]) < 1800:
+            return cached[1]
         roster = sync_nifty100_roster()
         syms = roster.get("symbols") or []
         universe_meta["roster_source"] = roster.get("source")
@@ -507,8 +525,7 @@ def bench_indian_alpha_zoo(
             yf.set_tz_cache_location(tempfile.gettempdir())
         except Exception:
             pass
-        # Single-threaded sequential chunk download prevents OOM / worker crashes in low-RAM containers
-        raw = yf.download(ns_syms, start=start_date, end=end_date, auto_adjust=True, progress=False, group_by="column", threads=False)
+        raw = yf.download(ns_syms, start=start_date, end=end_date, auto_adjust=True, progress=False, group_by="column", threads=True)
         if raw is None or raw.empty:
             return {"status": "error", "error": "Failed to load NIFTY 100 OHLCV panel."}
 
@@ -577,7 +594,7 @@ def bench_indian_alpha_zoo(
     for i, r in enumerate(results, 1):
         r["rank"] = i
 
-    return {
+    out = {
         "status": "ok",
         "universe_meta": {
             **universe_meta,
@@ -591,3 +608,6 @@ def bench_indian_alpha_zoo(
         "top_factors": results[:top_n],
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
+    if uses_live:
+        _BENCH_CACHE[cache_key] = (_time.time(), out)
+    return out
