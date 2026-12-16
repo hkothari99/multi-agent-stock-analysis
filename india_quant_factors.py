@@ -501,8 +501,14 @@ def bench_indian_alpha_zoo(
         universe_meta["total_roster_count"] = len(syms)
         sample_syms = syms[:max_symbols]
         ns_syms = [f"{s}.NS" for s in sample_syms]
+        import tempfile
         import yfinance as yf
-        raw = yf.download(ns_syms, start=start_date, end=end_date, auto_adjust=True, progress=False, group_by="column", threads=True)
+        try:
+            yf.set_tz_cache_location(tempfile.gettempdir())
+        except Exception:
+            pass
+        # Single-threaded sequential chunk download prevents OOM / worker crashes in low-RAM containers
+        raw = yf.download(ns_syms, start=start_date, end=end_date, auto_adjust=True, progress=False, group_by="column", threads=False)
         if raw is None or raw.empty:
             return {"status": "error", "error": "Failed to load NIFTY 100 OHLCV panel."}
 
