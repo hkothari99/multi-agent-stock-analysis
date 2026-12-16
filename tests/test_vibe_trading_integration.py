@@ -265,6 +265,38 @@ def generate(df):
         self.assertIsNotNone(tg_reply)
         self.assertIn("INVESTMENT THESIS LEDGER", tg_reply)
 
+    def test_06_ma_crossover_and_alpha_bench(self):
+        from quant_validation import backtest_ma_crossover_vs_buyhold
+        from india_quant_factors import bench_indian_alpha_zoo
+
+        # Synthetic trending series for causal 20/50 MA crossover vs Buy-and-Hold
+        closes, highs_seed, _ = self._sample_panel(300)
+        df_sym = pd.DataFrame({
+            "Close": closes["TCS"],
+            "High": closes["TCS"] * 1.01,
+            "Low": closes["TCS"] * 0.99,
+            "Open": closes["TCS"] * 1.001,
+        }, index=closes.index)
+        ma_res = backtest_ma_crossover_vs_buyhold(
+            "TCS.NS", fast=20, slow=50, start_date="2025-05-01", end_date="2026-02-01", cost_bps=20.0, df=df_sym
+        )
+        self.assertEqual(ma_res["status"], "ok")
+        self.assertIn("max_drawdown_pct", ma_res["strategy"])
+        self.assertIn("max_drawdown_pct", ma_res["buy_and_hold"])
+        self.assertGreaterEqual(ma_res["window"]["bars"], 10)
+
+        # Cross-sectional IC/IR Alpha Bench on 8-stock panel
+        rng = np.random.default_rng(7)
+        dates = pd.bdate_range("2024-01-01", periods=320)
+        cols = [f"STK{i}" for i in range(8)]
+        panel_c = pd.DataFrame({c: 1000.0 * np.cumprod(1.0 + 0.0005 + rng.normal(0.0, 0.015, 320)) for c in cols}, index=dates)
+        panel_v = pd.DataFrame({c: rng.integers(200_000, 900_000, size=320) for c in cols}, index=dates)
+        bench = bench_indian_alpha_zoo(closes=panel_c, volumes=panel_v, forward_horizon=5, top_n=20)
+        self.assertEqual(bench["status"], "ok")
+        self.assertGreaterEqual(bench["total_factors_tested"], 18)
+        self.assertLessEqual(len(bench["top_factors"]), 20)
+        self.assertIn("icir_ann", bench["top_factors"][0])
+
 
 if __name__ == "__main__":
     unittest.main()

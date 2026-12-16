@@ -447,6 +447,8 @@ def register_vibe_quant_routes(
         "/api/quant_validation",
         "/api/quant_factors",
         "/api/nifty100_roster",
+        "/api/ma_backtest",
+        "/api/alpha_bench",
         "/theses",
         "/api/theses",
     }
@@ -623,3 +625,36 @@ def register_vibe_quant_routes(
         body = request.get_json(silent=True) or {}
         ok = close_thesis(thesis_id, reason=body.get("reason", "Closed via API"))
         return jsonify({"ok": ok, "id": thesis_id}), (200 if ok else 404)
+
+    @app.route("/api/ma_backtest", methods=["GET", "POST"])
+    def ma_backtest_route():
+        denied = _auth_or_401()
+        if denied is not None:
+            return denied
+
+        from quant_validation import backtest_ma_crossover_vs_buyhold
+        body = request.get_json(silent=True) or {}
+        symbol = str(body.get("symbol") or request.args.get("symbol") or "NIFTYBEES.NS").strip()
+        fast = int(body.get("fast") or request.args.get("fast") or 20)
+        slow = int(body.get("slow") or request.args.get("slow") or 50)
+        start_date = str(body.get("start") or request.args.get("start") or "2024-01-01")
+        end_date = str(body.get("end") or request.args.get("end") or "2024-12-31")
+        cost_bps = float(body.get("cost_bps") or request.args.get("cost_bps") or 20.0)
+        res = backtest_ma_crossover_vs_buyhold(symbol, fast=fast, slow=slow, start_date=start_date, end_date=end_date, cost_bps=cost_bps)
+        return jsonify(res), (200 if res.get("status") == "ok" else 400)
+
+    @app.route("/api/alpha_bench", methods=["GET", "POST"])
+    def alpha_bench_route():
+        denied = _auth_or_401()
+        if denied is not None:
+            return denied
+
+        from india_quant_factors import bench_indian_alpha_zoo
+        body = request.get_json(silent=True) or {}
+        start_date = str(body.get("start") or request.args.get("start") or "2018-01-01")
+        end_date = str(body.get("end") or request.args.get("end") or "2025-12-31")
+        horizon = int(body.get("horizon") or request.args.get("horizon") or 5)
+        top_n = int(body.get("top") or request.args.get("top") or 20)
+        max_symbols = int(body.get("max_symbols") or request.args.get("max_symbols") or 40)
+        res = bench_indian_alpha_zoo(start_date=start_date, end_date=end_date, forward_horizon=horizon, top_n=top_n, max_symbols=max_symbols)
+        return jsonify(res), (200 if res.get("status") == "ok" else 400)

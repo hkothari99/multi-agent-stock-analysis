@@ -1736,6 +1736,8 @@ def enforce_global_security_gate():
         "/api/quant_validation",
         "/api/quant_factors",
         "/api/nifty100_roster",
+        "/api/ma_backtest",
+        "/api/alpha_bench",
         "/theses",
         "/api/theses",
     }

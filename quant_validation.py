@@ -552,3 +552,113 @@ def validate_paper_portfolio_edge(initial_capital: float = 100000.0) -> Dict[str
         "walk_forward_consistency": walk_forward_consistency(eq_series, n_windows=min(4, max(1, len(rows) // 3)), bars_per_year=50, initial_capital=initial_capital),
         "cost_sensitivity": cost_sensitivity_analysis(trades_payload, initial_capital=initial_capital),
     }
+
+
+def backtest_ma_crossover_vs_buyhold(
+    symbol: str = "NIFTYBEES.NS",
+    *,
+    fast: int = 20,
+    slow: int = 50,
+    start_date: str = "2024-01-01",
+    end_date: str = "2024-12-31",
+    cost_bps: float = 20.0,
+    bars_per_year: int = NSE_BARS_PER_YEAR,
+    df: Optional[pd.DataFrame] = None,
+) -> Dict[str, Any]:
+    """
+    Causal 20/50 (configurable) SMA crossover backtest vs Buy-and-Hold over [start_date, end_date].
+    Includes warmup bars prior to start_date so moving averages are live from bar 1 of the window,
+    and executes transitions strictly on the NEXT bar (signal.shift(1)) to eliminate lookahead.
+    """
+    raw_df = df
+    source_used = "supplied"
+    if raw_df is None:
+        sym = symbol.strip().upper()
+        # Support Vibe-Trading style BTC-USDT mapping cleanly to BTC-USD
+        if sym == "BTC-USDT":
+            sym = "BTC-USD"
+            bars_per_year = 365
+        elif not sym.endswith((".NS", ".BO", "-USD")) and not sym.startswith("^"):
+            sym = f"{sym}.NS"
+
+        start_dt = pd.Timestamp(start_date) - pd.Timedelta(days=slow * 3 + 30)
+        end_dt = pd.Timestamp(end_date) + pd.Timedelta(days=3)
+        try:
+            if sym.endswith("-USD"):
+                import yfinance as yf
+                raw_df = yf.Ticker(sym).history(start=start_dt.strftime("%Y-%m-%d"), end=end_dt.strftime("%Y-%m-%d"))
+                source_used = "yfinance"
+            else:
+                from angel_data_client import fetch_ohlcv_angel_first
+                span_days = max(120, int((pd.Timestamp.now() - start_dt).days) + 30)
+                raw_df = fetch_ohlcv_angel_first(sym, days=span_days)
+                source_used = "angel_first"
+        except Exception as exc:
+            return {"status": "error", "symbol": symbol, "error": str(exc)}
+
+    if raw_df is None or raw_df.empty or "Close" not in raw_df:
+        return {"status": "error", "symbol": symbol, "error": f"No OHLCV data for {symbol}"}
+
+    close = raw_df["Close"].squeeze().dropna().astype(float)
+    close.index = pd.to_datetime(close.index).tz_localize(None).normalize()
+    close = close[~close.index.duplicated(keep="last")].sort_index()
+
+    ma_fast = close.rolling(window=fast, min_periods=fast).mean()
+    ma_slow = close.rolling(window=slow, min_periods=slow).mean()
+    signal = (ma_fast > ma_slow).astype(float)
+    # Strict causal next-bar holding weight
+    pos = signal.shift(1).fillna(0.0)
+
+    win_mask = (close.index >= pd.Timestamp(start_date)) & (close.index <= pd.Timestamp(end_date))
+    c_win = close.loc[win_mask]
+    p_win = pos.loc[win_mask]
+    if len(c_win) < 10:
+        return {"status": "error", "symbol": symbol, "error": f"Fewer than 10 bars in [{start_date}, {end_date}]"}
+
+    asset_ret = c_win.pct_change(fill_method=None).fillna(0.0)
+    turnover = p_win.diff().abs().fillna(p_win.iloc[0])
+    fee_rate = float(cost_bps) / 10000.0
+    strat_ret = (p_win * asset_ret) - (turnover * fee_rate)
+
+    def _stats(r: pd.Series) -> Dict[str, Any]:
+        eq = (1.0 + r).cumprod()
+        peak = eq.cummax()
+        dd = (eq - peak) / peak
+        total_ret = float(eq.iloc[-1] - 1.0)
+        max_dd = float(dd.min())
+        sharpe = _sharpe(r.to_numpy(dtype=float), bars_per_year=bars_per_year)
+        trough_dt = str(dd.idxmin())[:10]
+        return {
+            "total_return_pct": _finite(round(total_ret * 100.0, 2)),
+            "max_drawdown_pct": _finite(round(max_dd * 100.0, 2)),
+            "max_drawdown_date": trough_dt,
+            "sharpe_ratio": _finite(round(sharpe, 3)),
+            "final_value_1l_inr": _finite(round(100000.0 * float(eq.iloc[-1]), 2)),
+        }
+
+    strat_stats = _stats(strat_ret)
+    bh_stats = _stats(asset_ret)
+
+    # Count completed round-trip crossovers
+    entries = int(((p_win == 1.0) & (p_win.shift(1).fillna(0.0) == 0.0)).sum())
+    exits = int(((p_win == 0.0) & (p_win.shift(1).fillna(0.0) == 1.0)).sum())
+    time_in_mkt = float(p_win.mean() * 100.0)
+
+    return {
+        "status": "ok",
+        "symbol": symbol.upper(),
+        "source": source_used,
+        "window": {"start": str(c_win.index[0])[:10], "end": str(c_win.index[-1])[:10], "bars": int(len(c_win))},
+        "parameters": {"fast_sma": fast, "slow_sma": slow, "cost_bps_per_side": cost_bps, "bars_per_year": bars_per_year},
+        "strategy": {
+            **strat_stats,
+            "entries": entries,
+            "exits": exits,
+            "time_in_market_pct": round(time_in_mkt, 1),
+        },
+        "buy_and_hold": bh_stats,
+        "comparison": {
+            "excess_return_pct": round((strat_stats["total_return_pct"] or 0.0) - (bh_stats["total_return_pct"] or 0.0), 2),
+            "drawdown_reduction_pct": round((strat_stats["max_drawdown_pct"] or 0.0) - (bh_stats["max_drawdown_pct"] or 0.0), 2),
+        },
+    }

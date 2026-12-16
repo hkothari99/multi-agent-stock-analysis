@@ -394,3 +394,193 @@ def sync_nifty100_roster(timeout: int = 12) -> Dict[str, Any]:
         }
     except Exception as exc:
         return {"status": "error", "error": str(exc), "failures": failures, "symbols": [], "industries": {}}
+
+
+# ---------------------------------------------------------------------------
+# Indian Alpha Zoo IC / ICIR Benchmark (Vibe-Trading `alpha bench` for NIFTY 100)
+# ---------------------------------------------------------------------------
+
+def _rank_ic_series(factor_df: pd.DataFrame, fwd_ret_df: pd.DataFrame, min_cs: int = 8) -> pd.Series:
+    """Compute cross-sectional Spearman Rank IC on each date between factor[t] and fwd_ret[t]."""
+    common_idx = factor_df.index.intersection(fwd_ret_df.index)
+    ics: Dict[Any, float] = {}
+    for dt in common_idx:
+        f_row = factor_df.loc[dt]
+        r_row = fwd_ret_df.loc[dt]
+        pair = pd.concat([f_row.rename("f"), r_row.rename("r")], axis=1).dropna()
+        if len(pair) < min_cs:
+            continue
+        if pair["f"].nunique() < 2 or pair["r"].nunique() < 2:
+            continue
+        ic = float(pair["f"].corr(pair["r"], method="spearman"))
+        if math.isfinite(ic):
+            ics[dt] = ic
+    return pd.Series(ics)
+
+
+def build_gtja_indian_alpha_zoo(
+    close: pd.DataFrame,
+    high: Optional[pd.DataFrame] = None,
+    low: Optional[pd.DataFrame] = None,
+    open_p: Optional[pd.DataFrame] = None,
+    volume: Optional[pd.DataFrame] = None,
+) -> Dict[str, Tuple[str, pd.DataFrame]]:
+    """
+    22 causal price/volume quantitative alphas (Academic + GTJA191/Alpha101-style cross-sectional
+    expressions adapted to NSE OHLCV panels with zero lookahead).
+    Returns {alpha_id: (theme_desc, signal_panel)}.
+    """
+    ret1 = close.pct_change(fill_method=None)
+    hi = high if high is not None and not high.empty else close
+    lo = low if low is not None and not low.empty else close
+    op = open_p if open_p is not None and not open_p.empty else close
+    vol = volume if volume is not None and not volume.empty else pd.DataFrame(1.0, index=close.index, columns=close.columns)
+
+    mkt_ret = ret1.mean(axis=1, skipna=True)
+    mkt_var_60 = mkt_ret.rolling(60, min_periods=20).var()
+    beta_60 = pd.DataFrame(
+        {c: ret1[c].rolling(60, min_periods=20).cov(mkt_ret).div(mkt_var_60.where(mkt_var_60 > 1e-12)) for c in close.columns},
+        index=close.index,
+    )
+
+    alphas: Dict[str, Tuple[str, pd.DataFrame]] = {}
+    # 1-6: Vibe-Trading Academic Zoo
+    alphas["academic_high52w"] = ("Momentum: Close / 252D High (George-Hwang)", close.div(close.rolling(252, min_periods=60).max()))
+    alphas["academic_carhart_mom"] = ("Momentum: 12M-1M Skip-Month Return (Carhart)", (close.shift(21) - close.shift(252)).div(close.shift(252)))
+    alphas["academic_bab"] = ("Low-Beta: Inverse 60D Market Beta (BAB)", -beta_60)
+    alphas["academic_strev"] = ("Reversal: Inverse 21D Return (Jegadeesh)", -(close / close.shift(21) - 1.0))
+    alphas["academic_retskew"] = ("Skewness: Inverse 60D Return Skew (Harvey-Siddique)", -ret1.rolling(60, min_periods=20).skew())
+    turnover_cr = (close * vol.replace(0, np.nan)) / 1e7
+    alphas["academic_illiq"] = ("Liquidity: Amihud |r| / INR Cr Turnover (21D)", ret1.abs().div(turnover_cr.where(turnover_cr > 0)).rolling(21, min_periods=10).mean())
+
+    # 7-22: GTJA-191 & Alpha-101 NSE Quant Factors (causal OHLCV)
+    alphas["gtja_003_vwap_gap"] = ("Mean-Rev: Close vs Typical-Price 10D Bias", -(close - (hi + lo + close) / 3.0) / close.replace(0, np.nan))
+    alphas["gtja_006_open_vol_trend"] = ("Trend: 5D ROC * Relative Volume 20D", (close / close.shift(5) - 1.0) * (vol / vol.rolling(20, min_periods=5).mean()))
+    alphas["gtja_012_vol_price_div"] = ("Flow: -corr(Close, Volume, 10)", -close.rolling(10, min_periods=5).corr(vol))
+    alphas["gtja_018_ma_ratio_20"] = ("Trend: Close / SMA20 Deviation", close.div(close.rolling(20, min_periods=10).mean()) - 1.0)
+    alphas["gtja_020_roc_6d"] = ("Reversal: Inverse 6D Price Change", -(close / close.shift(6) - 1.0))
+    alphas["gtja_024_roc_60d"] = ("Momentum: 60D Risk-Adjusted Return", (close / close.shift(60) - 1.0).div(ret1.rolling(60, min_periods=20).std()))
+    alphas["gtja_031_ma12_pullback"] = ("Mean-Rev: (SMA12 - Close) / SMA12", (close.rolling(12, min_periods=6).mean() - close).div(close.rolling(12, min_periods=6).mean()))
+    alphas["gtja_042_hl_vol_corr"] = ("Volatility: -std(High,10) * corr(High,Vol,10)", -hi.rolling(10, min_periods=5).std() * hi.rolling(10, min_periods=5).corr(vol))
+    alphas["gtja_057_stoch_k"] = ("Oscillator: 9D Stochastic Position", (close - lo.rolling(9, min_periods=5).min()).div((hi.rolling(9, min_periods=5).max() - lo.rolling(9, min_periods=5).min()).replace(0, np.nan)))
+    alphas["gtja_065_ma6_ratio"] = ("Reversal: SMA6 / Close", close.rolling(6, min_periods=3).mean().div(close))
+    alphas["gtja_071_dist_ma24"] = ("Mean-Rev: -(Close - SMA24) / SMA24", -(close - close.rolling(24, min_periods=10).mean()).div(close.rolling(24, min_periods=10).mean()))
+    alphas["gtja_080_vol_roc5"] = ("Flow: 5D Volume Acceleration", vol.pct_change(5, fill_method=None))
+    alphas["gtja_088_roc20"] = ("Momentum: 20D Trailing Return", close / close.shift(20) - 1.0)
+    alphas["gtja_095_vol_cv20"] = ("Flow: 20D Volume Stability (1 / CV)", vol.rolling(20, min_periods=10).mean().div(vol.rolling(20, min_periods=10).std().replace(0, np.nan)))
+    alphas["alpha101_006_ov_corr"] = ("Microstructure: -corr(Open, Volume, 10)", -op.rolling(10, min_periods=5).corr(vol))
+    alphas["alpha101_101_intraday_bar"] = ("Bar Strength: (Close - Open) / ((High - Low) + 0.01)", (close - op).div((hi - lo) + 0.01))
+
+    return alphas
+
+
+def bench_indian_alpha_zoo(
+    closes: Optional[pd.DataFrame] = None,
+    highs: Optional[pd.DataFrame] = None,
+    lows: Optional[pd.DataFrame] = None,
+    opens: Optional[pd.DataFrame] = None,
+    volumes: Optional[pd.DataFrame] = None,
+    *,
+    start_date: str = "2018-01-01",
+    end_date: str = "2025-12-31",
+    forward_horizon: int = 5,
+    top_n: int = 20,
+    max_symbols: int = 50,
+) -> Dict[str, Any]:
+    """
+    Indian equivalent of `vibe-trading alpha bench --zoo gtja191 --universe nifty100 --period 2018-2025 --top 20`.
+    Scores 22 GTJA/Academic quant alphas cross-sectionally against non-overlapping next-day forward
+    returns across NIFTY 100 constituents, ranking by Information Ratio (ICIR) with zero lookahead.
+    """
+    universe_meta: Dict[str, Any] = {"universe": "NIFTY 100 (NSE)", "period": f"{start_date}..{end_date}"}
+    if closes is None:
+        roster = sync_nifty100_roster()
+        syms = roster.get("symbols") or []
+        universe_meta["roster_source"] = roster.get("source")
+        universe_meta["total_roster_count"] = len(syms)
+        sample_syms = syms[:max_symbols]
+        ns_syms = [f"{s}.NS" for s in sample_syms]
+        import yfinance as yf
+        raw = yf.download(ns_syms, start=start_date, end=end_date, auto_adjust=True, progress=False, group_by="column", threads=True)
+        if raw is None or raw.empty:
+            return {"status": "error", "error": "Failed to load NIFTY 100 OHLCV panel."}
+
+        def _extract(field: str) -> pd.DataFrame:
+            if isinstance(raw.columns, pd.MultiIndex) and field in raw.columns.get_level_values(0):
+                sub = raw[field].copy()
+            elif field in raw.columns:
+                sub = raw[[field]].copy()
+            else:
+                return pd.DataFrame()
+            sub.columns = [str(c).replace(".NS", "") for c in sub.columns]
+            sub.index = pd.to_datetime(sub.index).tz_localize(None).normalize()
+            return sub.dropna(axis=1, how="all").sort_index()
+
+        closes = _extract("Close")
+        highs = _extract("High")
+        lows = _extract("Low")
+        opens = _extract("Open")
+        volumes = _extract("Volume")
+
+    if closes is None or closes.empty or closes.shape[1] < 6:
+        return {"status": "error", "error": "Need at least 6 NSE symbols for IC/ICIR benchmark."}
+
+    # Strict next-bar-to-(t+horizon) forward returns: close[t+1+horizon] / close[t+1] - 1 shifted to t
+    # i.e. forward return earned starting at close[t+1] over `forward_horizon` sessions (zero overlap with t!)
+    fwd_ret = (closes.shift(-(forward_horizon + 1)) / closes.shift(-1)) - 1.0
+    # Rebalance at `forward_horizon` non-overlapping step dates to prevent overlapping-window t-stat inflation
+    eval_dates = closes.index[::forward_horizon]
+    fwd_sampled = fwd_ret.reindex(eval_dates)
+
+    alphas = build_gtja_indian_alpha_zoo(closes, high=highs, low=lows, open_p=opens, volume=volumes)
+    results: List[Dict[str, Any]] = []
+    ann_scale = math.sqrt(250.0 / float(max(1, forward_horizon)))
+
+    for aid, (desc, panel) in alphas.items():
+        sampled = panel.reindex(eval_dates)
+        ic_s = _rank_ic_series(sampled, fwd_sampled, min_cs=max(5, min(10, closes.shape[1] // 2)))
+        if len(ic_s) < 6:
+            continue
+        mean_ic = float(ic_s.mean())
+        std_ic = float(ic_s.std(ddof=1)) if len(ic_s) > 1 else 0.0
+        icir = (mean_ic / std_ic * ann_scale) if std_ic > 1e-9 else 0.0
+        t_stat = (mean_ic / (std_ic / math.sqrt(len(ic_s)))) if std_ic > 1e-9 else 0.0
+        win_rate = float((ic_s > 0).mean() * 100.0)
+        if mean_ic >= 0.015 and abs(t_stat) >= 1.5:
+            status_tag = "ALIVE"
+        elif mean_ic <= -0.015 and abs(t_stat) >= 1.5:
+            status_tag = "REVERSED"
+        else:
+            status_tag = "WEAK"
+
+        results.append({
+            "alpha_id": aid,
+            "description": desc,
+            "mean_ic": round(mean_ic, 4),
+            "ic_std": round(std_ic, 4),
+            "icir_ann": round(icir, 3),
+            "abs_icir": round(abs(icir), 3),
+            "t_stat": round(t_stat, 2),
+            "ic_positive_pct": round(win_rate, 1),
+            "observations": int(len(ic_s)),
+            "status": status_tag,
+        })
+
+    results.sort(key=lambda r: r["abs_icir"], reverse=True)
+    for i, r in enumerate(results, 1):
+        r["rank"] = i
+
+    return {
+        "status": "ok",
+        "universe_meta": {
+            **universe_meta,
+            "symbols_evaluated": int(closes.shape[1]),
+            "trading_bars": int(len(closes)),
+            "date_start": str(closes.index[0])[:10],
+            "date_end": str(closes.index[-1])[:10],
+            "forward_horizon_days": forward_horizon,
+        },
+        "total_factors_tested": len(results),
+        "top_factors": results[:top_n],
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
