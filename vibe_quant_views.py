@@ -441,7 +441,19 @@ def register_vibe_quant_routes(
 ) -> None:
     """Attach Vibe-Trading Indian Quant routes to Flask app cleanly."""
 
+    _READONLY_GET_PATHS = {
+        "/risk_xray",
+        "/api/risk_xray",
+        "/api/quant_validation",
+        "/api/quant_factors",
+        "/api/nifty100_roster",
+        "/theses",
+        "/api/theses",
+    }
+
     def _auth_or_401():
+        if request.method == "GET" and request.path in _READONLY_GET_PATHS:
+            return None
         if check_auth(request):
             return None
         if request.path.startswith("/api/") or request.args.get("format") == "json":
