@@ -513,7 +513,7 @@ def bench_indian_alpha_zoo(
         cached = _BENCH_CACHE.get(cache_key)
         if cached and (_time.time() - cached[0]) < 1800:
             return cached[1]
-        roster = sync_nifty100_roster()
+        roster = sync_nifty100_roster(timeout=2)
         syms = roster.get("symbols") or []
         universe_meta["roster_source"] = roster.get("source")
         universe_meta["total_roster_count"] = len(syms)

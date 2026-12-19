@@ -1748,6 +1748,7 @@ def enforce_global_security_gate():
         path in PUBLIC_PATHS
         or (request.method == "GET" and path in READONLY_PUBLIC_VIBE_PATHS)
         or path.startswith("/static/")
+        or (request.method == "GET" and path.startswith("/api/chart_data/"))
         or path.startswith("/api/smc/")
         or path.startswith("/api/macro_profile/")
         or path.startswith("/api/paper_trades/reactivate/")

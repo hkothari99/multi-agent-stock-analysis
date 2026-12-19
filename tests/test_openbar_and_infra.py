@@ -165,7 +165,7 @@ class TestOpenBarAndInfra(unittest.TestCase):
         df = self._sample_ohlcv(120)
 
         with patch("angel_data_client.fetch_ohlcv_angel_first", return_value=df):
-            r_ha = client.get("/api/chart_data/MCX?mode=ha")
+            r_ha = client.get("/api/chart_data/MCX?mode=ha", headers={"X-Forwarded-For": "203.0.113.10"})
             self.assertEqual(r_ha.status_code, 200)
             p_ha = r_ha.get_json()
             self.assertEqual(p_ha["status"], "success")
