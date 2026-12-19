@@ -1738,6 +1738,9 @@ def enforce_global_security_gate():
         "/api/nifty100_roster",
         "/api/ma_backtest",
         "/api/alpha_bench",
+        "/api/chart_compare",
+        "/api/pine_export",
+        "/api/openbar_bridge/status",
         "/theses",
         "/api/theses",
     }
@@ -1777,6 +1780,38 @@ def enforce_global_security_gate():
     # Browser UI navigation: redirect cleanly to login gate
     next_url = request.full_path if request.query_string else request.path
     return redirect(f"/login?next={urllib.parse.quote(next_url)}")
+
+
+@app.after_request
+def compress_response_with_zlib(response):
+    """Lightweight stdlib zlib gzip compression (inspired by madler/zlib) for large JSON/HTML."""
+    try:
+        if (
+            response.direct_passthrough
+            or response.status_code < 200
+            or response.status_code >= 300
+            or "Content-Encoding" in response.headers
+            or "gzip" not in request.headers.get("Accept-Encoding", "").lower()
+        ):
+            return response
+        ctype = (response.content_type or "").lower()
+        if "text/event-stream" in ctype or not any(k in ctype for k in ("text/", "application/json", "javascript")):
+            return response
+        raw = response.get_data()
+        if not raw or len(raw) < 1024:
+            return response
+        import gzip
+        gz = gzip.compress(raw, compresslevel=5)
+        if len(gz) < len(raw):
+            response.set_data(gz)
+            response.headers["Content-Encoding"] = "gzip"
+            response.headers["Content-Length"] = str(len(gz))
+            vary = response.headers.get("Vary", "")
+            if "Accept-Encoding" not in vary:
+                response.headers["Vary"] = f"{vary}, Accept-Encoding".lstrip(", ")
+    except Exception:
+        pass
+    return response
 
 
 def check_auth(req) -> bool:
@@ -3522,9 +3557,12 @@ def memory_insights_route():
 def chart_data_route(symbol: str):
     """
     Returns historical OHLCV data formatted for TradingView Lightweight Charts,
-    including 8 EMA overlay, 20 EMA, and pivot breakout markers.
+    plus OpenBar-inspired modes (Candles / Heikin Ashi / Renko), VPVR (POC/VAH/VAL),
+    Anchored VWAP (±1σ), Linear Regression Channel (R²), and RSI Divergence markers.
     """
     sym = symbol.upper().replace(".NS", "").replace(".BO", "").strip()
+    mode = request.args.get("mode", "candles").strip().lower()
+    include_openbar = request.args.get("openbar", "1") != "0"
     try:
         import pandas as pd
         from angel_data_client import fetch_ohlcv_angel_first
@@ -3533,17 +3571,17 @@ def chart_data_route(symbol: str):
         if df is None or df.empty:
             return jsonify({"status": "error", "message": f"No historical data for {sym}"}), 404
 
-        df = df.reset_index()
-        df["EMA8"] = df["Close"].ewm(span=8, adjust=False).mean()
-        df["EMA20"] = df["Close"].ewm(span=20, adjust=False).mean()
+        df_work = df.reset_index()
+        df_work["EMA8"] = df_work["Close"].ewm(span=8, adjust=False).mean()
+        df_work["EMA20"] = df_work["Close"].ewm(span=20, adjust=False).mean()
 
         candles = []
         ema8_data = []
         ema20_data = []
         volume_data = []
 
-        date_col = "Date" if "Date" in df.columns else ("Datetime" if "Datetime" in df.columns else df.columns[0])
-        for _, row in df.iterrows():
+        date_col = "Date" if "Date" in df_work.columns else ("Datetime" if "Datetime" in df_work.columns else df_work.columns[0])
+        for _, row in df_work.iterrows():
             date_str = str(row[date_col])[:10]
             c_open = round(float(row["Open"]), 2)
             c_high = round(float(row["High"]), 2)
@@ -3571,16 +3609,39 @@ def chart_data_route(symbol: str):
         last_close = candles[-1]["close"] if candles else 0.0
         recent_high = max([c["high"] for c in candles[-20:]]) if len(candles) >= 20 else last_close
 
-        return jsonify({
+        payload: Dict[str, Any] = {
             "status": "success",
             "symbol": sym,
+            "mode": mode,
             "candles": candles,
             "ema8": ema8_data,
             "ema20": ema20_data,
             "volume": volume_data,
             "recent_high": recent_high,
-            "last_close": last_close
-        })
+            "last_close": last_close,
+        }
+
+        if include_openbar:
+            from openbar_chart_suite import (
+                compute_anchored_vwap,
+                compute_heikin_ashi,
+                compute_linreg_channel,
+                compute_renko,
+                compute_vpvr,
+                detect_rsi_divergences,
+            )
+            if mode == "ha":
+                payload["candles"] = compute_heikin_ashi(df)
+            elif mode == "renko":
+                renko = compute_renko(df)
+                payload["candles"] = renko["bricks"]
+                payload["renko_brick_size"] = renko["brick_size"]
+            payload["vpvr"] = compute_vpvr(df, rows=24, va_pct=70.0)
+            payload["avwap"] = compute_anchored_vwap(df, lookback_swing=60, std_mult=1.0)
+            payload["linreg"] = compute_linreg_channel(df, length=100, mult=2.0)
+            payload["rsi_divergences"] = detect_rsi_divergences(df)
+
+        return jsonify(payload)
     except Exception as e:
         logger.error(f"Error fetching chart data for {sym}: {e}")
         return jsonify({"status": "error", "message": str(e)}), 500
@@ -5013,6 +5074,23 @@ def process_telegram_incoming_message(text: str, sender_chat_id: str = "default"
         return f"✅ <b>CIRCUIT BREAKER RESET:</b>\n{msg}\nScanner is active for market hours."
 
     # Action 0B-0: Portfolio Risk X-Ray, Quant Validation & Thesis Leaderboard
+    if t.startswith("/openbar") or t.startswith("openbar "):
+        from openbar_chart_suite import OpenBarBridgeClient
+        ob_sym = t.replace("/openbar", "").replace("openbar", "").strip().upper() or "RELIANCE"
+        ev = fetch_single_stock_evidence(ob_sym)
+        live_px = float(ev.get("price", {}).get("live", 0.0) or 0.0) if ev else 0.0
+        sl_px = round(live_px * 0.96, 2) if live_px > 0 else None
+        t1_px = round(live_px * 1.06, 2) if live_px > 0 else None
+        res = OpenBarBridgeClient().push_trade_setup(ob_sym, entry_price=live_px or None, stop_loss=sl_px, target_1=t1_px, strategy="Telegram Alert")
+        if res.get("connected"):
+            return f"📺 <b>PUSHED TO OPENBAR DESKTOP ({res['openbar_symbol']})</b>\nChart + Entry/SL/T1 lines drawn on local OpenBar!"
+        return (
+            f"🌲 <b>OPENBAR & PINE SCRIPT v6 · NSE:{ob_sym}</b>\n\n"
+            f"OpenBar Desktop loopback (`127.0.0.1:19836`) isn't active on this cloud host.\n"
+            f"• <a href='{base_url}/api/pine_export?strategy=minervini_vcp&symbol={ob_sym}&download=1'>Download Minervini VCP Pine v6 ↗</a>\n"
+            f"• Search <code>NSE:{ob_sym}</code> inside OpenBar Desktop!"
+        )
+
     if t in ("/xray", "xray", "risk xray", "/risk_xray") or t.startswith("/xray "):
         from portfolio_risk_xray import analyze_live_portfolio_or_basket
         raw_arg = t.replace("/risk_xray", "").replace("/xray", "").replace("risk xray", "").replace("xray", "").strip()

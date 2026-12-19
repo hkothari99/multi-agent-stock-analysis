@@ -40,7 +40,8 @@ jobs:
             tests/test_pre_trade_discipline_gate.py \
             tests/test_trade_lifecycle.py \
             tests/test_wave_upgrades.py \
-            tests/test_vibe_trading_integration.py -v
+            tests/test_vibe_trading_integration.py \
+            tests/test_openbar_and_infra.py -v
 
   deploy_embarko:
     needs: test

@@ -184,6 +184,12 @@
     input:checked + .slider { background-color: var(--success); }
     input:checked + .slider:before { transform: translateX(16px); }
 
+    /* Keyboard Focus Ring (unslop-anything accessibility hygiene) */
+    button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible {
+      outline: 2px solid #38bdf8;
+      outline-offset: 2px;
+    }
+
     /* Header Bar */
     header {
       background: var(--bg-card);
@@ -1416,7 +1422,7 @@
         </div>
       </div>
 
-      <div class="quick-chips" style="margin-top: 0; margin-bottom: 12px;">
+      <div class="quick-chips" style="margin-top: 0; margin-bottom: 10px;">
         <span class="quick-chip-label">Quick Charts:</span>
         <span class="chip" onclick="loadLightweightChart('TATASTEEL')">TATASTEEL</span>
         <span class="chip" onclick="loadLightweightChart('RELIANCE')">RELIANCE</span>
@@ -1428,12 +1434,37 @@
         <span class="chip" onclick="loadLightweightChart('ASHOKLEY')">ASHOKLEY</span>
       </div>
 
+      <!-- OpenBar Chart Mode, Indicators, Compare & Desktop Bridge Controls -->
+      <div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px;">
+        <div role="group" aria-label="Chart Type" style="display: inline-flex; gap: 4px;">
+          <button type="button" class="chip ob-mode-btn" data-mode="candles" onclick="setChartMode('candles', this)" style="font-weight:700;border-color:var(--primary);">Candles</button>
+          <button type="button" class="chip ob-mode-btn" data-mode="ha" onclick="setChartMode('ha', this)">Heikin Ashi</button>
+          <button type="button" class="chip ob-mode-btn" data-mode="renko" onclick="setChartMode('renko', this)">Renko</button>
+        </div>
+        <button type="button" class="chip" id="btn-toggle-vpvr" aria-pressed="true" onclick="toggleOpenBarOverlay('vpvr', this)" style="border-color: rgba(16,185,129,0.5); color: #10b981;">VPVR (POC/VA)</button>
+        <button type="button" class="chip" id="btn-toggle-avwap" aria-pressed="true" onclick="toggleOpenBarOverlay('avwap', this)" style="border-color: rgba(168,85,247,0.5); color: #a855f7;">Anchored VWAP</button>
+        <button type="button" class="chip" id="btn-toggle-linreg" aria-pressed="false" onclick="toggleOpenBarOverlay('linreg', this)">LinReg (R²)</button>
+        <a id="btn-download-pine" href="/api/pine_export?strategy=minervini_vcp&symbol=TATASTEEL&download=1" class="chip" style="text-decoration:none; color:#38bdf8; border-color:rgba(56,189,248,0.4); font-weight:700;">Pine v6 ↗</a>
+        <button type="button" class="chip" onclick="compareVsNifty()" style="color:#f59e0b; border-color:rgba(245,158,11,0.4); font-weight:700;">% Compare vs NIFTY</button>
+        <button type="button" class="chip" onclick="pushToOpenBarDesktop()" style="color:#2dd4bf; border-color:rgba(45,212,191,0.4); font-weight:700;">Push to OpenBar</button>
+        <span id="openbar-bridge-msg" style="font-size: 11.5px; color: var(--text-muted);"></span>
+      </div>
+
+      <div id="tv-compare-banner" style="display:none; font-size:12px; padding:7px 12px; margin-bottom:8px; border-radius:6px; border:1px solid var(--border-color); background:var(--bg-body);"></div>
+      <div id="tv-chart-error" style="display:none; font-size:12.5px; padding:10px 14px; margin-bottom:10px; border-radius:6px; border:1px solid rgba(239,68,68,0.5); background:rgba(239,68,68,0.08); color:#ef4444; align-items:center; justify-content:space-between; gap:10px;">
+        <span id="tv-chart-error-text">Unable to load chart data.</span>
+        <button type="button" class="chip" onclick="loadLightweightChart(currentChartSymbol)" style="color:#ef4444; border-color:#ef4444;">Retry</button>
+      </div>
+
       <div class="chart-legend-row" id="tv-chart-legend">
         <span style="font-size: 16px; font-weight: 800; color: var(--text-main);" id="tv-legend-sym">TATASTEEL</span>
         <span id="tv-legend-price" style="font-size: 16px; font-weight: 800; color: #10b981;">₹—</span>
         <span id="tv-legend-ema8" style="color: #3b82f6;">8 EMA: ₹—</span>
         <span id="tv-legend-ema20" style="color: #f59e0b;">20 EMA: ₹—</span>
         <span id="tv-legend-breakout" style="color: #10b981;">20D High: ₹—</span>
+        <span id="tv-legend-vpvr" style="color: #14b8a6;">POC: ₹—</span>
+        <span id="tv-legend-avwap" style="color: #a855f7;">AVWAP: ₹—</span>
+        <span id="tv-legend-linreg" style="color: #38bdf8;"></span>
       </div>
 
       <div id="tv-chart-view"></div>
@@ -2445,9 +2476,17 @@
     let candleSeries = null;
     let ema8Series = null;
     let ema20Series = null;
+    let avwapSeries = null;
+    let linregSeries = null;
     let volumeSeries = null;
     let pivotLine = null;
+    let pocLine = null;
+    let vahLine = null;
+    let valLine = null;
     let currentChartSymbol = 'TATASTEEL';
+    let currentChartMode = 'candles';
+    let openBarOverlays = { vpvr: true, avwap: true, linreg: false };
+    let lastChartPayload = null;
 
     function initLightweightChart() {
       const container = document.getElementById('tv-chart-view');
@@ -2512,6 +2551,19 @@
         title: '20 EMA',
       });
 
+      avwapSeries = tvChartInstance.addLineSeries({
+        color: '#a855f7',
+        lineWidth: 2,
+        title: 'Anchored VWAP',
+      });
+
+      linregSeries = tvChartInstance.addLineSeries({
+        color: '#38bdf8',
+        lineWidth: 1,
+        lineStyle: LightweightCharts.LineStyle.Dashed,
+        title: 'LinReg OLS',
+      });
+
       window.addEventListener('resize', () => {
         if (tvChartInstance && container) {
           tvChartInstance.applyOptions({ width: container.clientWidth });
@@ -2521,6 +2573,107 @@
       loadLightweightChart(currentChartSymbol);
     }
 
+    function setChartMode(mode, btn) {
+      currentChartMode = mode || 'candles';
+      document.querySelectorAll('.ob-mode-btn').forEach(b => { b.style.borderColor = 'var(--border-color)'; b.style.fontWeight = '600'; });
+      if (btn) { btn.style.borderColor = 'var(--primary)'; btn.style.fontWeight = '700'; }
+      loadLightweightChart(currentChartSymbol);
+    }
+
+    function toggleOpenBarOverlay(key, btn) {
+      openBarOverlays[key] = !openBarOverlays[key];
+      if (btn) {
+        btn.setAttribute('aria-pressed', openBarOverlays[key] ? 'true' : 'false');
+        btn.style.opacity = openBarOverlays[key] ? '1' : '0.45';
+      }
+      if (lastChartPayload) applyOpenBarOverlays(lastChartPayload);
+    }
+
+    function applyOpenBarOverlays(data) {
+      if (!candleSeries) return;
+      [pocLine, vahLine, valLine].forEach(ln => { if (ln) try { candleSeries.removePriceLine(ln); } catch (e) {} });
+      pocLine = vahLine = valLine = null;
+
+      if (openBarOverlays.vpvr && data.vpvr && data.vpvr.available) {
+        pocLine = candleSeries.createPriceLine({ price: data.vpvr.poc, color: '#14b8a6', lineWidth: 2, lineStyle: LightweightCharts.LineStyle.Dotted, axisLabelVisible: true, title: 'VPVR POC' });
+        vahLine = candleSeries.createPriceLine({ price: data.vpvr.vah, color: 'rgba(20,184,166,0.5)', lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Dotted, axisLabelVisible: false, title: 'VAH' });
+        valLine = candleSeries.createPriceLine({ price: data.vpvr.val, color: 'rgba(20,184,166,0.5)', lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Dotted, axisLabelVisible: false, title: 'VAL' });
+        const vpvrEl = document.getElementById('tv-legend-vpvr');
+        if (vpvrEl) vpvrEl.textContent = `POC: ₹${data.vpvr.poc} (VA: ₹${data.vpvr.val}–₹${data.vpvr.vah})`;
+      } else {
+        const vpvrEl = document.getElementById('tv-legend-vpvr');
+        if (vpvrEl) vpvrEl.textContent = '';
+      }
+
+      if (avwapSeries) {
+        if (openBarOverlays.avwap && data.avwap && data.avwap.available) {
+          avwapSeries.setData(data.avwap.line || []);
+          const avEl = document.getElementById('tv-legend-avwap');
+          if (avEl) avEl.textContent = `AVWAP(${data.avwap.anchor_date}): ₹${data.avwap.latest_vwap}`;
+        } else {
+          avwapSeries.setData([]);
+          const avEl = document.getElementById('tv-legend-avwap');
+          if (avEl) avEl.textContent = '';
+        }
+      }
+
+      if (linregSeries) {
+        if (openBarOverlays.linreg && data.linreg && data.linreg.available) {
+          linregSeries.setData(data.linreg.mid || []);
+          const lrEl = document.getElementById('tv-legend-linreg');
+          if (lrEl) lrEl.textContent = `LinReg R²=${data.linreg.r2} (${data.linreg.slope_total_pct >= 0 ? '+' : ''}${data.linreg.slope_total_pct}%)`;
+        } else {
+          linregSeries.setData([]);
+          const lrEl = document.getElementById('tv-legend-linreg');
+          if (lrEl) lrEl.textContent = '';
+        }
+      }
+
+      if (Array.isArray(data.rsi_divergences) && candleSeries.setMarkers) {
+        const markers = data.rsi_divergences.map(ev => ({
+          time: ev.time,
+          position: ev.type === 'BULL_DIV' ? 'belowBar' : 'aboveBar',
+          color: ev.type === 'BULL_DIV' ? '#10b981' : '#ef4444',
+          shape: ev.type === 'BULL_DIV' ? 'arrowUp' : 'arrowDown',
+          text: ev.type === 'BULL_DIV' ? `RSI Bull (${ev.rsi})` : `RSI Bear (${ev.rsi})`
+        }));
+        candleSeries.setMarkers(markers);
+      }
+    }
+
+    async function compareVsNifty() {
+      const box = document.getElementById('tv-compare-banner');
+      if (!box) return;
+      box.style.display = 'block';
+      box.textContent = `Comparing ${currentChartSymbol} vs RELIANCE & NIFTY 50...`;
+      try {
+        const r = await fetch(`/api/chart_compare?symbols=${encodeURIComponent(currentChartSymbol + ',RELIANCE,^NSEI')}`);
+        const d = await r.json();
+        if (d.status !== 'ok') { box.textContent = d.error || 'Compare failed'; return; }
+        box.innerHTML = `<b>6M Normalized % Compare (${d.start_date} → ${d.end_date}):</b> ` +
+          d.summary.map(x => `<span style="margin-right:12px;color:${x.return_pct >= 0 ? '#10b981' : '#ef4444'}"><b>${x.symbol}</b>: ${x.return_pct >= 0 ? '+' : ''}${x.return_pct}%</span>`).join('');
+      } catch (e) {
+        box.textContent = 'Compare request failed: ' + e.message;
+      }
+    }
+
+    async function pushToOpenBarDesktop() {
+      const msgEl = document.getElementById('openbar-bridge-msg');
+      if (msgEl) msgEl.textContent = 'Pushing to local OpenBar (127.0.0.1:19836)...';
+      try {
+        const px = lastChartPayload ? lastChartPayload.last_close : null;
+        const r = await fetch('/api/openbar_bridge/push', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ symbol: currentChartSymbol, entry_price: px, strategy: 'Dashboard Chart' })
+        });
+        const d = await r.json();
+        if (msgEl) msgEl.textContent = d.connected ? `Synced NSE:${currentChartSymbol} to OpenBar Desktop.` : (d.message || 'OpenBar Desktop offline locally (cloud mode OK).');
+      } catch (e) {
+        if (msgEl) msgEl.textContent = 'OpenBar push failed (requires local OpenBar Desktop + auth).';
+      }
+    }
+
     async function loadLightweightChart(symbol) {
       if (!symbol) return;
       const cleanSym = symbol.toUpperCase().replace('.NS', '').replace('.BO', '').trim();
@@ -2528,12 +2681,24 @@
 
       const symLabel = document.getElementById('tv-legend-sym');
       if (symLabel) symLabel.textContent = cleanSym;
+      const pineBtn = document.getElementById('btn-download-pine');
+      if (pineBtn) pineBtn.href = `/api/pine_export?strategy=minervini_vcp&symbol=${encodeURIComponent(cleanSym)}&download=1`;
+      const errBanner = document.getElementById('tv-chart-error');
+      const errText = document.getElementById('tv-chart-error-text');
+      if (errBanner) errBanner.style.display = 'none';
 
       try {
-        const res = await fetch(`/api/chart_data/${cleanSym}`);
-        if (!res.ok) return;
+        const res = await fetch(`/api/chart_data/${cleanSym}?mode=${encodeURIComponent(currentChartMode)}`);
+        if (!res.ok) {
+          if (errBanner && errText) { errText.textContent = `Could not load ${cleanSym} chart (HTTP ${res.status}).`; errBanner.style.display = 'flex'; }
+          return;
+        }
         const data = await res.json();
-        if (data.status !== 'success') return;
+        if (data.status !== 'success') {
+          if (errBanner && errText) { errText.textContent = data.message || `Chart data unavailable for ${cleanSym}.`; errBanner.style.display = 'flex'; }
+          return;
+        }
+        lastChartPayload = data;
 
         if (!tvChartInstance) initLightweightChart();
 
@@ -2541,6 +2706,7 @@
         if (volumeSeries && data.volume) volumeSeries.setData(data.volume);
         if (ema8Series && data.ema8) ema8Series.setData(data.ema8);
         if (ema20Series && data.ema20) ema20Series.setData(data.ema20);
+        applyOpenBarOverlays(data);
 
         if (data.recent_high && candleSeries) {
           if (pivotLine) {
@@ -2575,6 +2741,7 @@
         if (tvChartInstance) tvChartInstance.timeScale().fitContent();
       } catch (err) {
         console.error("Chart load error:", err);
+        if (errBanner && errText) { errText.textContent = `Chart load error for ${cleanSym}: ${err.message || err}`; errBanner.style.display = 'flex'; }
       }
     }
 

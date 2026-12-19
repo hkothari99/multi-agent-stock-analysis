@@ -206,6 +206,7 @@ python -m unittest \
 | `backtest_engine.py`, `market_lab_engine.py`, `vector_grid_optimizer.py` | Finance Act 2024 walk-forward backtests, `24`-strategy lab, VectorBT grid sweeps |
 | `portfolio_risk_xray.py`, `quant_validation.py` | Euler Risk X-Ray, 5-strategy optimizer (Risk Parity/Max Div), Monte Carlo, Bootstrap CI, Cost stress, AST timing check |
 | `india_quant_factors.py`, `thesis_tracker.py`, `vibe_quant_views.py` | 6 academic NSE quant factors, T+1/circuit delivery rules, NIFTY 100 sync, Investment Thesis vs NIFTY 50 ledger |
+| `openbar_chart_suite.py` | VPVR (`POC`/`VAH`/`VAL`), Anchored VWAP (`±1σ`), Heikin Ashi / Renko, LinReg (`R²`), RSI Div, Pine v6 export & Desktop bridge |
 | `memory/trading_memory.py`, `core/` | FTS5 Bayesian memory, `TursoHttpConnection`, cluster leader lease, HMAC security |
 | `docs/visuals/`, `tests/` | Razor-sharp SVG banners/architecture, 2x Retina previews, standalone HTML viewers, `25` test modules |
 

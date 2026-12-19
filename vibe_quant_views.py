@@ -53,6 +53,7 @@ RISK_XRAY_HTML = """<!DOCTYPE html>
     .controls input[name="symbols"] { min-width: 290px; flex: 1; font-family: var(--mono); }
     .btn { cursor: pointer; border: none; border-radius: 6px; padding: 8px 14px; font-size: 12.5px; font-weight: 700; transition: opacity .15s; }
     .btn:hover { opacity: 0.9; }
+    button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid #38bdf8; outline-offset: 2px; }
     .btn-primary { background: var(--cyan); color: #042f2e; }
     .btn-secondary { background: var(--surface-2); color: var(--text); border: 1px solid var(--border); }
     .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr)); gap: 12px; margin-bottom: 18px; }
@@ -449,6 +450,9 @@ def register_vibe_quant_routes(
         "/api/nifty100_roster",
         "/api/ma_backtest",
         "/api/alpha_bench",
+        "/api/chart_compare",
+        "/api/pine_export",
+        "/api/openbar_bridge/status",
         "/theses",
         "/api/theses",
     }
@@ -666,3 +670,79 @@ def register_vibe_quant_routes(
         except Exception as exc:
             logger.error(f"Alpha bench error: {exc}")
             return jsonify({"status": "error", "error": str(exc)}), 500
+
+    @app.route("/api/chart_compare", methods=["GET"])
+    def chart_compare_route():
+        denied = _auth_or_401()
+        if denied is not None:
+            return denied
+
+        try:
+            from openbar_chart_suite import compare_multi_symbols_pct
+            raw_syms = request.args.get("symbols", "MCX,RELIANCE,^NSEI").strip()
+            days = max(30, min(730, int(request.args.get("days") or 185)))
+            syms = [s.strip() for s in raw_syms.split(",") if s.strip()]
+            res = compare_multi_symbols_pct(syms, days=days)
+            return jsonify(res), (200 if res.get("status") == "ok" else 400)
+        except Exception as exc:
+            return jsonify({"status": "error", "error": str(exc)}), 500
+
+    @app.route("/api/pine_export", methods=["GET"])
+    def pine_export_route():
+        denied = _auth_or_401()
+        if denied is not None:
+            return denied
+
+        from openbar_chart_suite import generate_pine_script
+        strategy_key = request.args.get("strategy", "minervini_vcp")
+        symbol = request.args.get("symbol", "MCX")
+        res = generate_pine_script(strategy_key=strategy_key, symbol=symbol)
+        if request.args.get("download") == "1":
+            resp = make_response(res["code"])
+            resp.headers["Content-Type"] = "text/plain; charset=utf-8"
+            resp.headers["Content-Disposition"] = f'attachment; filename="{res["filename"]}"'
+            return resp
+        return jsonify({"status": "ok", **res})
+
+    @app.route("/api/pine_export/sync_openbar", methods=["POST"])
+    def pine_sync_openbar_route():
+        denied = _auth_or_401()
+        if denied is not None:
+            return denied
+
+        from openbar_chart_suite import sync_pine_scripts_to_openbar
+        body = request.get_json(silent=True) or {}
+        res = sync_pine_scripts_to_openbar(symbols=body.get("symbols"))
+        return jsonify(res)
+
+    @app.route("/api/openbar_bridge/status", methods=["GET"])
+    def openbar_bridge_status_route():
+        denied = _auth_or_401()
+        if denied is not None:
+            return denied
+
+        from openbar_chart_suite import OpenBarBridgeClient
+        return jsonify(OpenBarBridgeClient().get_state())
+
+    @app.route("/api/openbar_bridge/push", methods=["POST"])
+    def openbar_bridge_push_route():
+        denied = _auth_or_401()
+        if denied is not None:
+            return denied
+
+        from openbar_chart_suite import OpenBarBridgeClient
+        body = request.get_json(silent=True) or {}
+        sym = str(body.get("symbol") or "").strip()
+        if not sym:
+            return jsonify({"status": "error", "error": "symbol is required"}), 400
+        res = OpenBarBridgeClient().push_trade_setup(
+            sym,
+            entry_price=body.get("entry_price"),
+            stop_loss=body.get("stop_loss"),
+            target_1=body.get("target_1"),
+            target_2=body.get("target_2"),
+            strategy=str(body.get("strategy") or "Quant Terminal"),
+            interval=str(body.get("interval") or "1d"),
+            add_alert=bool(body.get("add_alert", False)),
+        )
+        return jsonify(res)
